@@ -16,6 +16,11 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-2F81F7" alt="GPL-3.0-or-later"></a>
 </p>
 
+<p align="center">
+  <a href="https://codeberg.org/bell/sharekeeper">Codeberg</a> ·
+  <a href="https://github.com/decib3ll/sharekeeper">GitHub mirror</a>
+</p>
+
 ---
 
 > ShareKeeper watches your shares in the background and reconnects them after sleep, Wi-Fi changes, server hiccups, or unexpected unmounts.
@@ -54,13 +59,40 @@ The deployment target is macOS 27.0. To support an older release, lower `MACOSX_
 
 ## Install
 
+### Homebrew
+
+```sh
+brew install --cask decib3ll/tap/sharekeeper
+```
+
+The cask installs `ShareKeeper.app` into `/Applications`.
+
+### Download a release
+
+1. Download `ShareKeeper-1.0.0.zip` from [Codeberg](https://codeberg.org/bell/sharekeeper/releases) or the [GitHub mirror](https://github.com/decib3ll/sharekeeper/releases).
+2. Unzip it and move `ShareKeeper.app` to `/Applications`.
+3. Because the app is self-signed and not notarized, macOS will quarantine it. Remove the quarantine flag and launch it:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/ShareKeeper.app
+open /Applications/ShareKeeper.app
+```
+
+Only run this for a build you trust. Alternatively, try to open the app once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
+The published build targets macOS 27.0 or later on Apple Silicon (`arm64`).
+
+### Build from source
+
 ```sh
 git clone https://codeberg.org/bell/sharekeeper.git
 cd sharekeeper
 open sharekeeper.xcodeproj
 ```
 
-In Xcode, select the **ShareKeeper** scheme, choose a development team if prompted, and press **Run** (`⌘R`).
+In Xcode, select the **ShareKeeper** scheme and press **Run** (`⌘R`).
+
+The project uses manual signing with the self-signed `ShareKeeper Signing` certificate so local Release builds work without an Apple Developer account. To build on another Mac, create a self-signed code-signing certificate with that name in Keychain Access, or change `CODE_SIGN_IDENTITY` to an identity available in your keychain (`-` selects ad-hoc signing).
 
 <details>
 <summary><strong>Build from the command line</strong></summary>
@@ -72,8 +104,12 @@ xcodebuild \
   -configuration Release \
   build
 
+mkdir -p dist
+ditto -c -k --sequesterRsrc --keepParent build/Release/ShareKeeper.app dist/ShareKeeper-1.0.0.zip
 open build/Release/ShareKeeper.app
 ```
+
+This produces a locally signed, non-notarized build. Distributing it to other Macs requires either removing the quarantine flag as shown above or a Developer ID Application certificate plus notarization.
 
 </details>
 

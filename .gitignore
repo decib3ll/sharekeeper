@@ -22,6 +22,9 @@ xcuserdata/
 .swiftpm/
 .build/
 
+# Release artifacts
+dist/
+
 # Editors
 .idea/
 .vscode/
