@@ -119,13 +119,11 @@ extension MountEngine {
 
     func handleNetworkSnapshot(_ snapshot: NetworkSnapshot) async {
         let previous = lastNetworkSnapshot
-        lastNetworkSnapshot = snapshot
-        networkSummary = snapshot.summaryDescription
-
         guard previous != snapshot else {
-            publishSnapshot()
             return
         }
+        lastNetworkSnapshot = snapshot
+        networkSummary = snapshot.summaryDescription
 
         if snapshot.isSatisfied {
             appendLog(

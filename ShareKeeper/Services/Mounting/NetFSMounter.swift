@@ -5,40 +5,50 @@ import NetFS
 
 /// Concrete `ShareMounting` implementation backed by macOS `NetFS`, `FileManager`, and POSIX `lstat`/`unmount`.
 nonisolated struct NetFSMounter: ShareMounting {
+    private static let ioQueue = DispatchQueue(
+        label: "org.codeberg.bell.sharekeeper.netfs-io",
+        qos: .utility,
+        attributes: .concurrent
+    )
+
+    private static let volumeResourceKeys: [URLResourceKey] = [
+        .volumeURLForRemountingKey,
+        .volumeMountFromLocationKey,
+        .volumeTypeNameKey,
+        .volumeNameKey
+    ]
+
+    private static let volumeResourceKeySet = Set(volumeResourceKeys)
+
     func discoverMountedNetworkVolumes() async -> [MountedVolumeInfo] {
         // Resource-value reads can block indefinitely on a wedged network mount.
         // Bound discovery so the watchdog and menu UI always make progress.
-        await AsyncTimeout.run(seconds: 4.0, fallback: [MountedVolumeInfo]()) {
-            await Task.detached(priority: .utility) {
-                let keys: [URLResourceKey] = [
-                    .volumeURLForRemountingKey,
-                    .volumeMountFromLocationKey,
-                    .volumeTypeNameKey,
-                    .volumeNameKey
-                ]
+        await AsyncTimeout.runBlocking(
+            seconds: 4.0,
+            on: Self.ioQueue,
+            fallback: [MountedVolumeInfo]()
+        ) {
+            guard let urls = FileManager.default.mountedVolumeURLs(
+                includingResourceValuesForKeys: Self.volumeResourceKeys,
+                options: []
+            ) else {
+                return []
+            }
 
-                guard let urls = FileManager.default.mountedVolumeURLs(
-                    includingResourceValuesForKeys: keys,
-                    options: []
-                ) else {
-                    return []
+            return urls.compactMap { url -> MountedVolumeInfo? in
+                let values = try? url.resourceValues(forKeys: Self.volumeResourceKeySet)
+                let info = MountedVolumeInfo(
+                    url: url.standardizedFileURL,
+                    remountURL: values?.volumeURLForRemounting,
+                    mountFromLocation: values?.volumeMountFromLocation,
+                    volumeTypeName: values?.volumeTypeName,
+                    volumeName: values?.volumeName
+                )
+                let isSupportedNetworkVolume = ShareProtocol.allCases.contains {
+                    info.matchesProtocol($0)
                 }
-
-                return urls.compactMap { url -> MountedVolumeInfo? in
-                    let values = try? url.resourceValues(forKeys: Set(keys))
-                    let info = MountedVolumeInfo(
-                        url: url.standardizedFileURL,
-                        remountURL: values?.volumeURLForRemounting,
-                        mountFromLocation: values?.volumeMountFromLocation,
-                        volumeTypeName: values?.volumeTypeName,
-                        volumeName: values?.volumeName
-                    )
-                    let isSupportedNetworkVolume = ShareProtocol.allCases.contains {
-                        info.matchesProtocol($0)
-                    }
-                    return isSupportedNetworkVolume ? info : nil
-                }
-            }.value
+                return isSupportedNetworkVolume ? info : nil
+            }
         }
     }
 
@@ -93,7 +103,11 @@ nonisolated struct NetFSMounter: ShareMounting {
 
     func isMountResponsive(at url: URL, timeoutSeconds: TimeInterval = 2.0) async -> Bool {
         let path = url.standardizedFileURL.path
-        return await AsyncTimeout.run(seconds: timeoutSeconds, fallback: false) {
+        return await AsyncTimeout.runBlocking(
+            seconds: timeoutSeconds,
+            on: Self.ioQueue,
+            fallback: false
+        ) {
             var info = Darwin.stat()
             let result = path.withCString { cPath in
                 Darwin.lstat(cPath, &info)
@@ -108,71 +122,76 @@ nonisolated struct NetFSMounter: ShareMounting {
         password: String?,
         isGuest: Bool
     ) async -> MountAttemptOutcome {
-        await Task.detached(priority: .utility) {
-            let cleanedPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let isSMBRoot = url.scheme?.caseInsensitiveCompare("smb") == .orderedSame && cleanedPath.isEmpty
+        await withCheckedContinuation { continuation in
+            Self.ioQueue.async {
+                let cleanedPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                let isSMBRoot = url.scheme?.caseInsensitiveCompare("smb") == .orderedSame && cleanedPath.isEmpty
 
-            let openOptions = NSMutableDictionary()
-            // A server-only SMB URL has no mountable root on most servers. Letting
-            // NetFS show its standard share picker is the only way to complete that
-            // mount; named shares still use NoUI so background retries stay silent.
-            openOptions[kNAUIOptionKey] = isSMBRoot ? kNAUIOptionAllowUI : kNAUIOptionNoUI
-            if isGuest {
-                openOptions[kNetFSUseGuestKey] = true
-            }
+                let openOptions = NSMutableDictionary()
+                // A server-only SMB URL has no mountable root on most servers. Letting
+                // NetFS show its standard share picker is the only way to complete that
+                // mount; named shares still use NoUI so background retries stay silent.
+                openOptions[kNAUIOptionKey] = isSMBRoot ? kNAUIOptionAllowUI : kNAUIOptionNoUI
+                if isGuest {
+                    openOptions[kNetFSUseGuestKey] = true
+                }
 
-            let mountOptions = NSMutableDictionary()
-            mountOptions[kNetFSSoftMountKey] = true
-            mountOptions[kNetFSAllowSubMountsKey] = true
+                let mountOptions = NSMutableDictionary()
+                mountOptions[kNetFSSoftMountKey] = true
+                mountOptions[kNetFSAllowSubMountsKey] = true
 
-            let cfUser: CFString? = username.flatMap { trimmed -> CFString? in
-                let clean = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
-                return clean.isEmpty ? nil : (clean as CFString)
-            }
-            let cfPass: CFString? = password.flatMap { $0.isEmpty ? nil : ($0 as CFString) }
+                let cfUser: CFString? = username.flatMap { trimmed -> CFString? in
+                    let clean = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return clean.isEmpty ? nil : (clean as CFString)
+                }
+                let cfPass: CFString? = password.flatMap { $0.isEmpty ? nil : ($0 as CFString) }
 
-            var mountPointsUnmanaged: Unmanaged<CFArray>?
-            let status = NetFSMountURLSync(
-                url as CFURL,
-                nil,
-                cfUser,
-                cfPass,
-                openOptions as CFMutableDictionary,
-                mountOptions as CFMutableDictionary,
-                &mountPointsUnmanaged
-            )
+                var mountPointsUnmanaged: Unmanaged<CFArray>?
+                let status = NetFSMountURLSync(
+                    url as CFURL,
+                    nil,
+                    cfUser,
+                    cfPass,
+                    openOptions as CFMutableDictionary,
+                    mountOptions as CFMutableDictionary,
+                    &mountPointsUnmanaged
+                )
 
-            var mountedURLs: [URL] = []
-            if let cfArray = mountPointsUnmanaged?.takeRetainedValue() as? [Any] {
-                for item in cfArray {
-                    if let path = item as? String {
-                        mountedURLs.append(URL(fileURLWithPath: path).standardizedFileURL)
-                    } else if let url = item as? URL {
-                        mountedURLs.append(url.standardizedFileURL)
+                var mountedURLs: [URL] = []
+                if let cfArray = mountPointsUnmanaged?.takeRetainedValue() as? [Any] {
+                    for item in cfArray {
+                        if let path = item as? String {
+                            mountedURLs.append(URL(fileURLWithPath: path).standardizedFileURL)
+                        } else if let url = item as? URL {
+                            mountedURLs.append(url.standardizedFileURL)
+                        }
                     }
                 }
-            }
 
-            return MountAttemptOutcome(status: status, mountPoints: mountedURLs)
-        }.value
+                continuation.resume(returning: MountAttemptOutcome(status: status, mountPoints: mountedURLs))
+            }
+        }
     }
 
     func unmountVolume(at url: URL, forceOnFailure: Bool) async -> Bool {
         let standardizedURL = url.standardizedFileURL
-        return await Task.detached(priority: .utility) {
-            do {
-                try NSWorkspace.shared.unmountAndEjectDevice(at: standardizedURL)
-                return true
-            } catch {
-                guard forceOnFailure else {
-                    return false
+        return await withCheckedContinuation { continuation in
+            Self.ioQueue.async {
+                do {
+                    try NSWorkspace.shared.unmountAndEjectDevice(at: standardizedURL)
+                    continuation.resume(returning: true)
+                } catch {
+                    guard forceOnFailure else {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    let result = standardizedURL.path.withCString { cPath in
+                        Darwin.unmount(cPath, MNT_FORCE)
+                    }
+                    continuation.resume(returning: result == 0)
                 }
-                let result = standardizedURL.path.withCString { cPath in
-                    Darwin.unmount(cPath, MNT_FORCE)
-                }
-                return result == 0
             }
-        }.value
+        }
     }
 
     func formatMountError(_ status: Int32, isGuest: Bool = false) -> String {

@@ -30,27 +30,26 @@ enum WiFiSSIDLookupOutcome: Equatable, Sendable {
     case unavailable
 }
 
-/// Main-actor helper that requests macOS Location authorization when needed to read the active Wi-Fi SSID.
+/// Main-actor helper that lazily initializes `CLLocationManager` only when requesting
+/// macOS Location authorization to read the active Wi-Fi SSID.
 @MainActor
 final class WiFiSSIDResolver: NSObject, CLLocationManagerDelegate {
-    private let manager = CLLocationManager()
+    private var manager: CLLocationManager?
     private var authorizationContinuation: CheckedContinuation<CLAuthorizationStatus, Never>?
     private var authorizationTimeoutTask: Task<Void, Never>?
-
-    override init() {
-        super.init()
-        manager.delegate = self
-    }
 
     func resolveCurrentSSID() async -> WiFiSSIDLookupOutcome {
         if let direct = NetworkMonitor.currentWiFiSSID(), !direct.isEmpty {
             return .found(direct)
         }
 
-        let status = manager.authorizationStatus
+        let locationManager = ensureLocationManager()
+        defer { releaseLocationManagerIfIdle() }
+
+        let status = locationManager.authorizationStatus
         switch status {
         case .notDetermined:
-            let updatedStatus = await requestWhenInUseAuthorization()
+            let updatedStatus = await requestWhenInUseAuthorization(using: locationManager)
             if updatedStatus == .denied || updatedStatus == .restricted {
                 return .permissionDenied
             }
@@ -70,9 +69,25 @@ final class WiFiSSIDResolver: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func requestWhenInUseAuthorization() async -> CLAuthorizationStatus {
+    private func ensureLocationManager() -> CLLocationManager {
+        if let manager {
+            return manager
+        }
+        let created = CLLocationManager()
+        created.delegate = self
+        manager = created
+        return created
+    }
+
+    private func releaseLocationManagerIfIdle() {
+        guard authorizationContinuation == nil else { return }
+        manager?.delegate = nil
+        manager = nil
+    }
+
+    private func requestWhenInUseAuthorization(using locationManager: CLLocationManager) async -> CLAuthorizationStatus {
         guard authorizationContinuation == nil else {
-            return manager.authorizationStatus
+            return locationManager.authorizationStatus
         }
 
         return await withCheckedContinuation { continuation in
@@ -86,12 +101,14 @@ final class WiFiSSIDResolver: NSObject, CLLocationManagerDelegate {
                       let continuation = self.authorizationContinuation else {
                     return
                 }
+                let currentStatus = self.manager?.authorizationStatus ?? .notDetermined
                 self.authorizationContinuation = nil
                 self.authorizationTimeoutTask = nil
-                continuation.resume(returning: self.manager.authorizationStatus)
+                self.releaseLocationManagerIfIdle()
+                continuation.resume(returning: currentStatus)
             }
 
-            manager.requestWhenInUseAuthorization()
+            locationManager.requestWhenInUseAuthorization()
         }
     }
 
@@ -103,6 +120,7 @@ final class WiFiSSIDResolver: NSObject, CLLocationManagerDelegate {
             self.authorizationTimeoutTask?.cancel()
             self.authorizationTimeoutTask = nil
             self.authorizationContinuation = nil
+            self.releaseLocationManagerIfIdle()
             continuation.resume(returning: status)
         }
     }
@@ -110,25 +128,50 @@ final class WiFiSSIDResolver: NSObject, CLLocationManagerDelegate {
 
 /// Monitors OS network interface transitions via `NWPathMonitor` and runs fast TCP reachability probes.
 nonisolated final class NetworkMonitor: Sendable {
+    private final class TimeoutWorkBox: @unchecked Sendable {
+        let item: DispatchWorkItem
+        init(block: @escaping @Sendable () -> Void) {
+            self.item = DispatchWorkItem(block: block)
+        }
+        func cancel() {
+            item.cancel()
+        }
+    }
+
+    private static let probeQueue = DispatchQueue(
+        label: "org.codeberg.bell.sharekeeper.tcp-probe",
+        qos: .utility,
+        attributes: .concurrent
+    )
+
     private let queue = DispatchQueue(label: "org.codeberg.bell.sharekeeper.network-monitor", qos: .utility)
 
     /// Streams network path and interface transitions using `NWPathMonitor`.
     func pathUpdates() -> AsyncStream<NetworkSnapshot> {
-        AsyncStream { continuation in
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let monitor = NWPathMonitor()
+            let lastSnapshotBox = OSAllocatedUnfairLock<NetworkSnapshot?>(initialState: nil)
             monitor.pathUpdateHandler = { path in
+                let isSatisfied = path.status == .satisfied
                 let interfaces = path.availableInterfaces
                     .map { "\($0.name):\($0.type.label)" }
                     .sorted()
                     .joined(separator: ",")
 
-                let ssid = Self.currentWiFiSSID()
+                let ssid = (isSatisfied && path.usesInterfaceType(.wifi)) ? Self.currentWiFiSSID() : nil
                 let snapshot = NetworkSnapshot(
-                    isSatisfied: path.status == .satisfied,
+                    isSatisfied: isSatisfied,
                     interfaceSignature: interfaces,
                     wifiSSID: ssid
                 )
-                continuation.yield(snapshot)
+                let changed = lastSnapshotBox.withLock { last -> Bool in
+                    guard snapshot != last else { return false }
+                    last = snapshot
+                    return true
+                }
+                if changed {
+                    continuation.yield(snapshot)
+                }
             }
             continuation.onTermination = { _ in
                 monitor.cancel()
@@ -176,43 +219,37 @@ nonisolated final class NetworkMonitor: Sendable {
                 port: nwPort,
                 using: .tcp
             )
-            let probeQueue = DispatchQueue(
-                label: "org.codeberg.bell.sharekeeper.tcp-probe",
-                qos: .utility
+            let state = OSAllocatedUnfairLock<(resolved: Bool, timeoutBox: TimeoutWorkBox?)>(
+                initialState: (false, nil)
             )
-            let resolved = OSAllocatedUnfairLock(initialState: false)
-            let timeoutTaskBox = OSAllocatedUnfairLock<Task<Void, Never>?>(initialState: nil)
 
             @Sendable func finish(_ isReachable: Bool) {
-                let shouldResume = resolved.withLock { alreadyResolved -> Bool in
-                    if alreadyResolved {
-                        return false
+                let result = state.withLock { current -> (shouldResume: Bool, box: TimeoutWorkBox?) in
+                    if current.resolved {
+                        return (false, nil)
                     }
-                    alreadyResolved = true
-                    return true
+                    current.resolved = true
+                    let box = current.timeoutBox
+                    current.timeoutBox = nil
+                    return (true, box)
                 }
-                guard shouldResume else {
+                result.box?.cancel()
+                guard result.shouldResume else {
                     return
                 }
-                let timeoutTask = timeoutTaskBox.withLock { task -> Task<Void, Never>? in
-                    let current = task
-                    task = nil
-                    return current
-                }
-                timeoutTask?.cancel()
                 connection.stateUpdateHandler = nil
                 connection.cancel()
                 continuation.resume(returning: isReachable)
             }
 
-            let timeoutTask = Task.detached(priority: .utility) {
-                try? await Task.sleep(for: .seconds(timeoutSeconds))
+            let timeoutBox = TimeoutWorkBox {
                 finish(false)
             }
-            timeoutTaskBox.withLock { $0 = timeoutTask }
+            state.withLock { $0.timeoutBox = timeoutBox }
+            probeQueue.asyncAfter(deadline: .now() + timeoutSeconds, execute: timeoutBox.item)
 
-            connection.stateUpdateHandler = { state in
-                switch state {
+            connection.stateUpdateHandler = { connState in
+                switch connState {
                 case .ready:
                     finish(true)
                 case .failed, .cancelled:

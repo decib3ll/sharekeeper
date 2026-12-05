@@ -1,34 +1,34 @@
-import SwiftUI
+import AppKit
 
 extension MountStatus {
-    /// Status color for icons. Kept in the presentation layer so the core model
-    /// stays independent of SwiftUI and every screen uses the same semantics.
-    var tint: Color {
+    /// Status color for icons. Uses Asset Catalog colors calibrated for Light, Dark,
+    /// and High Contrast appearances while keeping the core model independent of AppKit.
+    var tint: NSColor {
         switch self {
         case .connected:
-            return .green
+            return .statusSuccess
         case .connecting:
-            return .blue
+            return .statusConnecting
         case .notMounted:
-            return .secondary
+            return .secondaryLabelColor
         case let .disconnected(lastError):
-            return lastError == nil ? .secondary : .red
+            return lastError == nil ? .secondaryLabelColor : .statusError
         case .unreachable, .waitingForWiFi:
-            return .orange
+            return .statusWarning
         case .error:
-            return .red
+            return .statusError
         }
     }
 
     /// Quieter color for secondary status text so it does not compete with the icon.
-    var labelTint: Color {
+    var labelTint: NSColor {
         switch self {
         case .error, .waitingForWiFi:
             return tint
         case let .disconnected(lastError):
-            return lastError == nil ? .secondary : .red
+            return lastError == nil ? .secondaryLabelColor : .statusError
         case .connected, .connecting, .notMounted, .unreachable:
-            return .secondary
+            return .secondaryLabelColor
         }
     }
 }

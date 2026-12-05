@@ -5,6 +5,7 @@ extension MountEngine {
     // MARK: - Reconciliation
 
     func reconcileAndMount(forceRetry: Bool) async {
+        guard !shares.isEmpty else { return }
         isCheckingAll = true
         publishSnapshot()
 

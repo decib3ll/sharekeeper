@@ -1,0 +1,36 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "display-p3:0.36000,0.76000,1.00000,1.00000",
+      "display-p3:0.05000,0.33000,0.90000,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "name": "ShareKeeper",
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "specular": true,
+      "layers": [
+        {
+          "name": "Status Light",
+          "image-name": "status-light.svg"
+        },
+        {
+          "name": "Drive",
+          "image-name": "drive.svg"
+        },
+        {
+          "name": "Keeper Ring",
+          "image-name": "keeper-ring.svg"
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
