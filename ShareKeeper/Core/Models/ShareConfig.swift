@@ -80,6 +80,12 @@ nonisolated struct ShareConfig: Identifiable, Codable, Hashable, Sendable {
         ShareProtocol.normalizeSharePathInput(sharePath)
     }
 
+    /// True when the configuration targets the server itself rather than a named share.
+    /// For SMB this asks macOS to mount the server root or show its share picker.
+    var isServerRoot: Bool {
+        normalizedSharePath.isEmpty
+    }
+
     /// Stable identity for the network destination, ignoring display name and credentials.
     var destinationKey: String {
         [

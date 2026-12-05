@@ -238,10 +238,15 @@ extension MountEngine {
 
         let username: String? = share.isGuestOrAnonymous ? nil : share.trimmedUsername
         let secret: String? = share.isGuestOrAnonymous ? nil : password
-        let outcome = await mounter.mountShare(url: mountURL, username: username, password: secret)
+        let outcome = await mounter.mountShare(
+            url: mountURL,
+            username: username,
+            password: secret,
+            isGuest: share.isGuestOrAnonymous
+        )
 
         if outcome.status == 0 {
-            if let tempMount = outcome.mountPoints.first {
+            for tempMount in outcome.mountPoints {
                 let wasAlreadyMounted = previouslyMounted.contains {
                     $0.url.standardizedFileURL == tempMount.standardizedFileURL
                 }
@@ -257,7 +262,7 @@ extension MountEngine {
             )
         }
 
-        let errorText = mounter.formatMountError(outcome.status)
+        let errorText = mounter.formatMountError(outcome.status, isGuest: share.isGuestOrAnonymous)
         return ConnectionTestResult(
             success: false,
             message: String(localized: "Mount failed: \(errorText)")

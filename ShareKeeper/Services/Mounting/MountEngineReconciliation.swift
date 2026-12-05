@@ -162,7 +162,12 @@ extension MountEngine {
             }
         }
 
-        let outcome = await mounter.mountShare(url: mountURL, username: username, password: password)
+        let outcome = await mounter.mountShare(
+            url: mountURL,
+            username: username,
+            password: password,
+            isGuest: share.isGuestOrAnonymous
+        )
         let shareStillExists = shares.contains(where: { $0.id == share.id })
         guard shareStillExists, !manuallyUnmountedShareIDs.contains(share.id) else {
             // The user deleted or unmounted while NetFS was mounting. Clean up the
@@ -198,7 +203,7 @@ extension MountEngine {
                 )
             }
         } else {
-            let errorText = mounter.formatMountError(outcome.status)
+            let errorText = mounter.formatMountError(outcome.status, isGuest: share.isGuestOrAnonymous)
             await scheduleFailureBackoff(
                 for: share,
                 status: .error(errorText),

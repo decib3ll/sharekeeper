@@ -56,8 +56,9 @@ protocol ShareMounting: Sendable {
     nonisolated func mountShare(
         url: URL,
         username: String?,
-        password: String?
+        password: String?,
+        isGuest: Bool
     ) async -> MountAttemptOutcome
     nonisolated func unmountVolume(at url: URL, forceOnFailure: Bool) async -> Bool
-    nonisolated func formatMountError(_ status: Int32) -> String
+    nonisolated func formatMountError(_ status: Int32, isGuest: Bool) -> String
 }

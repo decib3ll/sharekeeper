@@ -105,15 +105,25 @@ nonisolated struct NetFSMounter: ShareMounting {
     func mountShare(
         url: URL,
         username: String?,
-        password: String?
+        password: String?,
+        isGuest: Bool
     ) async -> MountAttemptOutcome {
         await Task.detached(priority: .utility) {
+            let cleanedPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let isSMBRoot = url.scheme?.caseInsensitiveCompare("smb") == .orderedSame && cleanedPath.isEmpty
+
             let openOptions = NSMutableDictionary()
-            openOptions[kNAUIOptionKey] = kNAUIOptionNoUI
-            openOptions[kNetFSAllowSubMountsKey] = true
+            // A server-only SMB URL has no mountable root on most servers. Letting
+            // NetFS show its standard share picker is the only way to complete that
+            // mount; named shares still use NoUI so background retries stay silent.
+            openOptions[kNAUIOptionKey] = isSMBRoot ? kNAUIOptionAllowUI : kNAUIOptionNoUI
+            if isGuest {
+                openOptions[kNetFSUseGuestKey] = true
+            }
 
             let mountOptions = NSMutableDictionary()
             mountOptions[kNetFSSoftMountKey] = true
+            mountOptions[kNetFSAllowSubMountsKey] = true
 
             let cfUser: CFString? = username.flatMap { trimmed -> CFString? in
                 let clean = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -165,11 +175,14 @@ nonisolated struct NetFSMounter: ShareMounting {
         }.value
     }
 
-    func formatMountError(_ status: Int32) -> String {
+    func formatMountError(_ status: Int32, isGuest: Bool = false) -> String {
         switch status {
         case EACCES, EPERM:
             return String(localized: "Authentication failed or permission denied (\(status))")
         case EAUTH:
+            if isGuest {
+                return String(localized: "Authentication failed. The server rejected guest access (\(status))")
+            }
             return String(localized: "Invalid username or password (\(status))")
         case ENETDOWN, ENETUNREACH:
             return String(localized: "Network is unreachable (\(status))")
@@ -186,7 +199,27 @@ nonisolated struct NetFSMounter: ShareMounting {
         case -6000:
             return String(localized: "Unsupported or unavailable protocol endpoint (\(status))")
         case -6003:
-            return String(localized: "Share URL invalid or server unreachable (\(status))")
+            return String(localized: "No shares are available on this server, or the requested share does not exist (\(status))")
+        case -6004:
+            return String(localized: "The server does not allow guest access (\(status))")
+        case -6005:
+            return String(localized: "The server closed the authentication session (\(status))")
+        case -6600:
+            return String(localized: "Authentication failed inside macOS NetFS (\(status)). Check the username, password, and the server's SMB settings.")
+        case -6602:
+            return String(localized: "The server refused to mount this share (\(status))")
+        case -5999:
+            return String(localized: "The server restricted this account. Guest access may be disabled, or the account may be blocked (\(status))")
+        case -5998:
+            return String(localized: "The server has no shares available (\(status))")
+        case -5997:
+            return String(localized: "No compatible authentication mechanism is available (\(status))")
+        case -5996:
+            return String(localized: "The server requires an unsupported SMB protocol version (\(status))")
+        case -5045:
+            return String(localized: "The server requires this password to be changed (\(status))")
+        case -5046:
+            return String(localized: "The password does not meet the server's password policy (\(status))")
         case Int32(errSecAuthFailed):
             return String(localized: "Authentication rejected by server (\(status))")
         default:
@@ -229,7 +262,9 @@ nonisolated struct NetFSMounter: ShareMounting {
 
         let actualPath = ShareProtocol.normalizeSharePathInput(url.path)
         if expectedPath.isEmpty {
-            return actualPath.isEmpty
+            // A server-root configuration represents whichever share(s) macOS
+            // mounted from that server.
+            return true
         }
         return actualPath.caseInsensitiveCompare(expectedPath) == .orderedSame
     }
@@ -280,7 +315,7 @@ nonisolated struct NetFSMounter: ShareMounting {
             return false
         }
         if expectedPath.isEmpty {
-            return pathPart.isEmpty
+            return true
         }
         return pathPart.caseInsensitiveCompare(expectedPath) == .orderedSame
     }

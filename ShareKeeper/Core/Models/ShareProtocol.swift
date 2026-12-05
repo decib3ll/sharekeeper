@@ -72,9 +72,11 @@ nonisolated enum ShareProtocol: String, CaseIterable, Identifiable, Codable, Has
 
     var requiresSharePath: Bool {
         switch self {
-        case .smb, .nfs:
+        case .nfs:
             return true
-        case .ftp, .webdav, .webdavs:
+        case .smb, .ftp, .webdav, .webdavs:
+            // SMB servers can expose a mountable root; when they don't, macOS
+            // presents its share picker for the server-only URL.
             return false
         }
     }

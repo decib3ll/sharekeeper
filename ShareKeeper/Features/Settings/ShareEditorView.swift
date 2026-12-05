@@ -103,6 +103,15 @@ struct ShareEditorView: View {
                     )
                     .autocorrectionDisabled(true)
 
+                    if draft.protocolType == .smb && builtDraft.isServerRoot {
+                        Label(
+                            "Leave this blank to connect to the server root. macOS will ask which shares to mount if the server root cannot be mounted directly.",
+                            systemImage: "info.circle"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+
                     if let urlPreview = builtDraft.mountURL?.absoluteString {
                         LabeledContent("Mount URL") {
                             Text(urlPreview)
