@@ -1,27 +1,26 @@
 name: Release
 
-# Repository secrets for a complete release:
+# Repository secrets:
 #   HOMEBREW_TAP_TOKEN          Fine-grained PAT with contents:write on decib3ll/homebrew-tap
 #   CODEBERG_TOKEN              Codeberg token with write access to bell/sharekeeper
-# Optional signing secrets:
+# Optional secrets:
+#   COPILOT_GITHUB_TOKEN        PAT with Copilot Requests permission (defaults to github.token)
 #   MACOS_CERTIFICATE_P12       Base64-encoded .p12 code-signing certificate
 #   MACOS_CERTIFICATE_PASSWORD  Password for the .p12
 #   MACOS_SIGNING_IDENTITY      Certificate identity name (default: ShareKeeper Signing)
 #
 # Without MACOS_CERTIFICATE_P12 the build is ad-hoc signed.
 #
-# This workflow creates the vX.Y.Z tag and release. Do not push tags manually.
+# Push a vX.Y.Z tag to run this workflow. Do not create releases manually.
 
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: "Version to release, for example 1.0.0"
-        required: true
-        type: string
+  push:
+    tags:
+      - "v*"
 
 permissions:
   contents: write
+  copilot-requests: write
 
 concurrency:
   group: release
@@ -31,8 +30,7 @@ jobs:
   release:
     runs-on: xcode-27
     env:
-      VERSION: ${{ inputs.version }}
-      TAG: v${{ inputs.version }}
+      TAG: ${{ github.ref_name }}
       CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
@@ -41,23 +39,20 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          fetch-tags: true
 
-      - name: Validate release version
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Validate release tag
         run: |
           set -euo pipefail
+          VERSION="${TAG#v}"
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Version must look like 1.2.3 (got '$VERSION')."
+            echo "::error::Release tag must look like v1.2.3 (got '$TAG')."
             exit 1
           fi
-          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
-            echo "::error::Tag ${TAG} already exists. Bump the version before releasing."
-            exit 1
-          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           xcodebuild -version
 
       - name: Import signing certificate
@@ -121,29 +116,80 @@ jobs:
           set -euo pipefail
           mkdir -p dist
 
-          ditto -c -k --sequesterRsrc --keepParent \
-            "$APP_PATH" "dist/ShareKeeper-${VERSION}.zip"
-          ditto -c -k --sequesterRsrc --keepParent \
-            "${APP_PATH}.dSYM" "dist/ShareKeeper-${VERSION}.dSYM.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "dist/ShareKeeper.zip"
+          ditto -c -k --sequesterRsrc --keepParent "${APP_PATH}.dSYM" "dist/ShareKeeper.dSYM.zip"
 
           (
             cd dist
-            shasum -a 256 \
-              "ShareKeeper-${VERSION}.zip" \
-              "ShareKeeper-${VERSION}.dSYM.zip" > SHA256SUMS.txt
+            shasum -a 256 "ShareKeeper.zip" "ShareKeeper.dSYM.zip" > SHA256SUMS.txt
           )
 
-          SHA256="$(shasum -a 256 "dist/ShareKeeper-${VERSION}.zip" | awk '{print $1}')"
+          SHA256="$(shasum -a 256 "dist/ShareKeeper.zip" | awk '{print $1}')"
           echo "SHA256=$SHA256" >> "$GITHUB_ENV"
           cat dist/SHA256SUMS.txt
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Generate changelog with Copilot
+        env:
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+
+          PREVIOUS_TAG="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          if [ -n "$PREVIOUS_TAG" ]; then
+            RANGE="${PREVIOUS_TAG}..${TAG}"
+          else
+            RANGE="${TAG}"
+          fi
+
+          git log --no-merges --pretty=format:"- %s (%h)" "$RANGE" \
+            -- . ':(exclude).github' ':(exclude)docs' ':(exclude)*.md' \
+            | grep -viE '^- ((docs?|ci)(\([^)]*\))?|chore\((docs?|ci)\))!?:' > git-commits.txt || true
+          if [ ! -s git-commits.txt ]; then
+            echo "- Initial release" > git-commits.txt
+          fi
+
+          npm install -g @github/copilot
+
+          PROMPT="$(cat <<EOF
+          Generate a concise changelog for ShareKeeper ${VERSION} using only the commit messages below.
+
+          Group changes under "## Features", "## Fixes", and "## Other Changes".
+          Omit empty sections. Do not invent changes. Do not include a title, version,
+          installation instructions, or code fences. Write only the changelog Markdown
+          to changelog.md.
+
+          Commit messages:
+          $(cat git-commits.txt)
+          EOF
+          )"
+
+          if ! copilot -p "$PROMPT" --allow-tool='write' --no-ask-user; then
+            echo "::warning::Copilot changelog generation failed; falling back to the git log."
+          fi
+
+          if [ ! -s changelog.md ]; then
+            {
+              echo "## Other Changes"
+              echo
+              cat git-commits.txt
+            } > changelog.md
+          fi
+
+          cat changelog.md
+
       - name: Prepare release notes
         run: |
-          cat > release-notes.md <<EOF
-          ShareKeeper ${VERSION}
-
-          ShareKeeper keeps SMB, FTP, NFS, WebDAV, and WebDAVS shares mounted and reconnects them after sleep, network changes, server hiccups, or unexpected unmounts.
-
+          {
+            echo "ShareKeeper ${VERSION}"
+            echo
+            cat changelog.md
+            echo
+            cat <<EOF
           ## Install
 
           ### Homebrew
@@ -154,14 +200,14 @@ jobs:
 
           ### Manual
 
-          Download \`ShareKeeper-${VERSION}.zip\`, move \`ShareKeeper.app\` to \`/Applications\`, then remove the quarantine flag and launch:
+          Download \`ShareKeeper.zip\`, move \`ShareKeeper.app\` to \`/Applications\`, then remove the quarantine flag and launch:
 
           \`\`\`sh
           xattr -dr com.apple.quarantine /Applications/ShareKeeper.app
           open /Applications/ShareKeeper.app
           \`\`\`
 
-          ShareKeeper is self-signed or ad-hoc signed and is not notarized, so macOS will block it on first launch. Only do this for a build you trust. You can also try opening it once and then use **System Settings -> Privacy & Security -> Open Anyway**.
+          ShareKeeper is not notarized, so macOS will block it on first launch.You can also try opening it once and then use **System Settings -> Privacy & Security -> Open Anyway**.
 
           ## Requirements
 
@@ -172,6 +218,7 @@ jobs:
 
           See \`SHA256SUMS.txt\` in the release assets.
           EOF
+          } > release-notes.md
 
       - name: Publish GitHub release
         env:
@@ -189,7 +236,7 @@ jobs:
           else
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_SHA" \
+              --verify-tag \
               --title "ShareKeeper $VERSION" \
               --notes-file release-notes.md \
               dist/*
@@ -263,6 +310,7 @@ jobs:
 
           sed -i '' -E "s/version \"[^\"]+\"/version \"${VERSION}\"/" "$CASK"
           sed -i '' -E "s/sha256 \"[^\"]+\"/sha256 \"${SHA256}\"/" "$CASK"
+          sed -i '' -E 's|^  url ".*"$|  url "https://github.com/decib3ll/sharekeeper/releases/download/v#{version}/ShareKeeper.zip"|' "$CASK"
 
           git -C "$TAP_DIR" config user.name "github-actions[bot]"
           git -C "$TAP_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"

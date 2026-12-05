@@ -55,8 +55,6 @@
 - **Xcode** 27 or later
 - A share reachable over SMB, FTP, NFS, WebDAV, or WebDAVS
 
-The deployment target is macOS 27.0. To support an older release, lower `MACOSX_DEPLOYMENT_TARGET` and verify the APIs used by the app.
-
 ## Install
 
 ### Homebrew
@@ -65,22 +63,16 @@ The deployment target is macOS 27.0. To support an older release, lower `MACOSX_
 brew install --cask decib3ll/tap/sharekeeper
 ```
 
-The cask installs `ShareKeeper.app` into `/Applications`.
+The cask installs `ShareKeeper.app` into `/Applications` and clears the quarantine flag.
 
-### Download a release
+### Manual
 
-1. Download `ShareKeeper-1.0.0.zip` from [Codeberg](https://codeberg.org/bell/sharekeeper/releases) or the [GitHub mirror](https://github.com/decib3ll/sharekeeper/releases).
-2. Unzip it and move `ShareKeeper.app` to `/Applications`.
-3. Because the app is self-signed and not notarized, macOS will quarantine it. Remove the quarantine flag and launch it:
+Download `ShareKeeper.zip` from [Codeberg](https://codeberg.org/bell/sharekeeper/releases) or the [GitHub mirror](https://github.com/decib3ll/sharekeeper/releases). Move `ShareKeeper.app` to `/Applications`, then run:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/ShareKeeper.app
 open /Applications/ShareKeeper.app
 ```
-
-Only run this for a build you trust. Alternatively, try to open the app once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
-
-The published build targets macOS 27.0 or later on Apple Silicon (`arm64`).
 
 ### Build from source
 
@@ -90,12 +82,7 @@ cd sharekeeper
 open sharekeeper.xcodeproj
 ```
 
-In Xcode, select the **ShareKeeper** scheme and press **Run** (`⌘R`).
-
-The project uses manual signing with the self-signed `ShareKeeper Signing` certificate so local Release builds work without an Apple Developer account. To build on another Mac, create a self-signed code-signing certificate with that name in Keychain Access, or change `CODE_SIGN_IDENTITY` to an identity available in your keychain (`-` selects ad-hoc signing).
-
-<details>
-<summary><strong>Build from the command line</strong></summary>
+Select the **ShareKeeper** scheme and press **Run** (`⌘R`). For a command-line build:
 
 ```sh
 xcodebuild \
@@ -105,13 +92,9 @@ xcodebuild \
   build
 
 mkdir -p dist
-ditto -c -k --sequesterRsrc --keepParent build/Release/ShareKeeper.app dist/ShareKeeper-1.0.0.zip
+ditto -c -k --sequesterRsrc --keepParent build/Release/ShareKeeper.app dist/ShareKeeper.zip
 open build/Release/ShareKeeper.app
 ```
-
-This produces a locally signed, non-notarized build. Distributing it to other Macs requires either removing the quarantine flag as shown above or a Developer ID Application certificate plus notarization.
-
-</details>
 
 ShareKeeper is a menu bar app with no Dock icon (`LSUIElement`). It is hardened at runtime and not sandboxed so it can manage network volumes.
 
@@ -180,16 +163,6 @@ The menu bar popover shows each share's status and provides **Mount All**, **Set
 ## Contributing
 
 Codeberg is the canonical repository and GitHub is its mirror. Issues and pull requests are welcome at <https://codeberg.org/bell/sharekeeper>. Keep engine logic actor-isolated, UI on the main actor, and avoid unbounded queues or new dependencies.
-
-## Releasing
-
-Run the **Release** workflow from GitHub Actions and enter a semantic version such as `1.0.0`. The workflow creates the `v1.0.0` tag, builds the app on the `xcode-27` runner, publishes the GitHub and Codeberg releases, and updates the `decib3ll/homebrew-tap` cask. Do not push release tags manually.
-
-Configure these repository secrets for a complete release:
-
-- `HOMEBREW_TAP_TOKEN` — fine-grained token with `contents: write` on `decib3ll/homebrew-tap`
-- `CODEBERG_TOKEN` — token with write access to `bell/sharekeeper`
-- `MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, and `MACOS_SIGNING_IDENTITY` — optional signing certificate; without them the release is ad-hoc signed
 
 ## License
 
