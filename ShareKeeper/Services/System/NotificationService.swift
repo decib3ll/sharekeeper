@@ -98,6 +98,9 @@ actor NotificationService: NotificationManaging {
         do {
             try await center.add(request)
             lastNotificationDates[key] = now
+            lastNotificationDates = lastNotificationDates.filter {
+                now.timeIntervalSince($0.value) < throttleInterval
+            }
         } catch {
             // Notification delivery failure must never disrupt mount operations.
         }

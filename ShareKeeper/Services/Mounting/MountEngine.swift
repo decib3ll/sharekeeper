@@ -40,6 +40,7 @@ actor MountEngine {
     var workspaceObserverTasks: [Task<Void, Never>] = []
 
     var snapshotContinuations: [UUID: AsyncStream<MountEngineSnapshot>.Continuation] = [:]
+    private var lastPublishedSnapshot: MountEngineSnapshot?
 
     init(
         configStore: ConfigStore,
@@ -60,9 +61,11 @@ actor MountEngine {
     /// Subscribes to live immutable snapshots of shares, mount statuses, logs, and preferences.
     func snapshots() -> AsyncStream<MountEngineSnapshot> {
         let id = UUID()
-        return AsyncStream { continuation in
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             snapshotContinuations[id] = continuation
-            continuation.yield(currentSnapshot())
+            let snapshot = currentSnapshot()
+            lastPublishedSnapshot = snapshot
+            continuation.yield(snapshot)
             continuation.onTermination = { [weak self] _ in
                 Task {
                     await self?.removeSnapshotContinuation(id: id)
@@ -151,7 +154,14 @@ actor MountEngine {
     }
 
     func publishSnapshot() {
+        guard !snapshotContinuations.isEmpty else {
+            return
+        }
         let snapshot = currentSnapshot()
+        guard snapshot != lastPublishedSnapshot else {
+            return
+        }
+        lastPublishedSnapshot = snapshot
         for continuation in snapshotContinuations.values {
             continuation.yield(snapshot)
         }

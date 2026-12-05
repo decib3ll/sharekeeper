@@ -1,0 +1,636 @@
+import AppKit
+
+/// Owns the macOS status bar item and lazily presents/destroys the popover UI so
+/// no popover view hierarchy or layers remain resident while closed.
+@MainActor
+final class MenuBarController: NSObject, NSPopoverDelegate {
+    private let viewModel: AppViewModel
+    private let onOpenSettings: () -> Void
+    private let statusItem: NSStatusItem
+    private var observerID: UUID?
+    private var popover: NSPopover?
+    private var lastSymbolName: String?
+    private var lastAccessibilityLabel: String?
+
+    init(viewModel: AppViewModel, onOpenSettings: @escaping () -> Void) {
+        self.viewModel = viewModel
+        self.onOpenSettings = onOpenSettings
+        self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        super.init()
+
+        if let button = statusItem.button {
+            button.imagePosition = .imageOnly
+            button.target = self
+            button.action = #selector(togglePopover(_:))
+        }
+
+        updateStatusItem()
+        observerID = viewModel.addObserver { [weak self] in
+            self?.updateStatusItem()
+        }
+    }
+
+    deinit {
+        if let observerID {
+            let vm = viewModel
+            Task { @MainActor in
+                vm.removeObserver(observerID)
+            }
+        }
+    }
+
+    private func updateStatusItem() {
+        let symbolName = viewModel.menuBarSymbolName
+        let accessibilityLabel = viewModel.menuBarAccessibilityLabel
+
+        guard symbolName != lastSymbolName || accessibilityLabel != lastAccessibilityLabel else {
+            return
+        }
+        lastSymbolName = symbolName
+        lastAccessibilityLabel = accessibilityLabel
+
+        if let button = statusItem.button {
+            let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabel)
+            image?.isTemplate = true
+            button.image = image
+            button.toolTip = accessibilityLabel
+            button.setAccessibilityLabel(accessibilityLabel)
+        }
+    }
+
+    @objc private func togglePopover(_ sender: Any?) {
+        if let popover, popover.isShown {
+            popover.performClose(sender)
+            return
+        }
+        showPopover()
+    }
+
+    private func showPopover() {
+        guard let button = statusItem.button else { return }
+
+        let newPopover = NSPopover()
+        newPopover.behavior = .transient
+        newPopover.animates = true
+        newPopover.delegate = self
+
+        let contentVC = MenuBarPopoverViewController(
+            viewModel: viewModel,
+            onOpenSettings: { [weak self] in
+                self?.closePopover()
+                Task { @MainActor [weak self] in
+                    self?.onOpenSettings()
+                }
+            },
+            onDismiss: { [weak self] in
+                self?.closePopover()
+            }
+        )
+        newPopover.contentViewController = contentVC
+        self.popover = newPopover
+
+        newPopover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+    }
+
+    private func closePopover() {
+        popover?.performClose(nil)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popover?.contentViewController = nil
+        popover = nil
+    }
+}
+
+/// Ephemeral AppKit popover view controller built on open and released immediately on close.
+@MainActor
+private final class MenuBarPopoverViewController: NSViewController {
+    private let viewModel: AppViewModel
+    private let onOpenSettings: () -> Void
+    private let onDismiss: () -> Void
+    private var observerID: UUID?
+
+    private let rootStack = NSStackView()
+    private let networkSummaryLabel = AppKitUI.makeLabel(
+        "",
+        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        color: .secondaryLabelColor,
+        singleLine: true
+    )
+    private let mountAllButton = NSButton(title: String(localized: "Mount All"), target: nil, action: nil)
+    private let mountAllSpinner = NSProgressIndicator()
+
+    private let contentContainer = NSView()
+    private let emptyStateView = NSView()
+    private let scrollView = NSScrollView()
+    private let sharesStack = NSStackView()
+    private var scrollHeightConstraint: NSLayoutConstraint?
+
+    init(
+        viewModel: AppViewModel,
+        onOpenSettings: @escaping () -> Void,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.viewModel = viewModel
+        self.onOpenSettings = onOpenSettings
+        self.onDismiss = onDismiss
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let observerID {
+            let vm = viewModel
+            Task { @MainActor in
+                vm.removeObserver(observerID)
+            }
+        }
+    }
+
+    override func loadView() {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.widthAnchor.constraint(equalToConstant: 340).isActive = true
+
+        rootStack.orientation = .vertical
+        rootStack.alignment = .leading
+        rootStack.spacing = 0
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(rootStack)
+        NSLayoutConstraint.activate([
+            rootStack.topAnchor.constraint(equalTo: container.topAnchor),
+            rootStack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            rootStack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            rootStack.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+
+        let header = makeHeaderSection()
+        let topDivider = AppKitUI.makeSeparator()
+        setupContentSection()
+        let bottomDivider = AppKitUI.makeSeparator()
+        let footer = makeFooterSection()
+
+        rootStack.addArrangedSubview(header)
+        rootStack.addArrangedSubview(topDivider)
+        rootStack.addArrangedSubview(contentContainer)
+        rootStack.addArrangedSubview(bottomDivider)
+        rootStack.addArrangedSubview(footer)
+
+        for subview in [header, topDivider, contentContainer, bottomDivider, footer] {
+            subview.widthAnchor.constraint(equalTo: rootStack.widthAnchor).isActive = true
+        }
+
+        self.view = container
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        render()
+        observerID = viewModel.addObserver { [weak self] in
+            self?.render()
+        }
+    }
+
+    private func makeHeaderSection() -> NSView {
+        let header = NSView()
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLabel = AppKitUI.makeLabel(
+            String(localized: "ShareKeeper"),
+            font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
+            singleLine: true
+        )
+
+        let textStack = NSStackView(views: [titleLabel, networkSummaryLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        mountAllButton.controlSize = .small
+        mountAllButton.bezelStyle = .rounded
+        mountAllButton.image = AppKitUI.makeSymbol(named: "arrow.triangle.2.circlepath", pointSize: 11)
+        mountAllButton.imagePosition = .imageLeading
+        mountAllButton.target = self
+        mountAllButton.action = #selector(mountAllClicked)
+        mountAllButton.translatesAutoresizingMaskIntoConstraints = false
+        mountAllButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        mountAllSpinner.style = .spinning
+        mountAllSpinner.controlSize = .small
+        mountAllSpinner.isDisplayedWhenStopped = false
+        mountAllSpinner.translatesAutoresizingMaskIntoConstraints = false
+
+        header.addSubview(textStack)
+        header.addSubview(mountAllButton)
+        header.addSubview(mountAllSpinner)
+
+        NSLayoutConstraint.activate([
+            textStack.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 14),
+            textStack.topAnchor.constraint(equalTo: header.topAnchor, constant: 10),
+            textStack.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -10),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: mountAllButton.leadingAnchor, constant: -10),
+
+            mountAllButton.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -14),
+            mountAllButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+
+            mountAllSpinner.centerXAnchor.constraint(equalTo: mountAllButton.centerXAnchor),
+            mountAllSpinner.centerYAnchor.constraint(equalTo: mountAllButton.centerYAnchor)
+        ])
+
+        return header
+    }
+
+    private func setupContentSection() {
+        contentContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        // Empty state
+        emptyStateView.translatesAutoresizingMaskIntoConstraints = false
+        let emptyIcon = NSImageView()
+        emptyIcon.image = AppKitUI.makeSymbol(named: "externaldrive.badge.plus", pointSize: 22)
+        emptyIcon.contentTintColor = .secondaryLabelColor
+        emptyIcon.translatesAutoresizingMaskIntoConstraints = false
+
+        let emptyTitle = AppKitUI.makeLabel(
+            String(localized: "No Network Shares Configured"),
+            font: .systemFont(ofSize: 12, weight: .medium),
+            singleLine: true
+        )
+        let emptySubtitle = AppKitUI.makeLabel(
+            String(localized: "Open Settings to add SMB, FTP, NFS, or WebDAV shares."),
+            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            color: .secondaryLabelColor
+        )
+        emptySubtitle.alignment = .center
+
+        let openSettingsButton = NSButton(
+            title: String(localized: "Open Settings..."),
+            target: self,
+            action: #selector(openSettingsClicked)
+        )
+        openSettingsButton.controlSize = .small
+        openSettingsButton.bezelStyle = .rounded
+        openSettingsButton.keyEquivalent = "\r"
+        openSettingsButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let emptyStack = NSStackView(views: [emptyIcon, emptyTitle, emptySubtitle, openSettingsButton])
+        emptyStack.orientation = .vertical
+        emptyStack.alignment = .centerX
+        emptyStack.spacing = 8
+        emptyStack.setCustomSpacing(10, after: emptySubtitle)
+        emptyStack.translatesAutoresizingMaskIntoConstraints = false
+
+        emptyStateView.addSubview(emptyStack)
+        NSLayoutConstraint.activate([
+            emptyStack.topAnchor.constraint(equalTo: emptyStateView.topAnchor, constant: 18),
+            emptyStack.bottomAnchor.constraint(equalTo: emptyStateView.bottomAnchor, constant: -18),
+            emptyStack.leadingAnchor.constraint(equalTo: emptyStateView.leadingAnchor, constant: 16),
+            emptyStack.trailingAnchor.constraint(equalTo: emptyStateView.trailingAnchor, constant: -16)
+        ])
+
+        // Share list scroll view
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+
+        let documentView = FlippedClipDocumentView()
+        documentView.translatesAutoresizingMaskIntoConstraints = false
+
+        sharesStack.orientation = .vertical
+        sharesStack.alignment = .leading
+        sharesStack.spacing = 4
+        sharesStack.translatesAutoresizingMaskIntoConstraints = false
+
+        documentView.addSubview(sharesStack)
+        scrollView.documentView = documentView
+
+        NSLayoutConstraint.activate([
+            documentView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+            sharesStack.topAnchor.constraint(equalTo: documentView.topAnchor, constant: 8),
+            sharesStack.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: 8),
+            sharesStack.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -8),
+            sharesStack.bottomAnchor.constraint(equalTo: documentView.bottomAnchor, constant: -8)
+        ])
+
+        let heightConstraint = scrollView.heightAnchor.constraint(equalToConstant: 80)
+        heightConstraint.isActive = true
+        scrollHeightConstraint = heightConstraint
+    }
+
+    private func makeFooterSection() -> NSView {
+        let footer = NSView()
+        footer.translatesAutoresizingMaskIntoConstraints = false
+
+        let settingsButton = NSButton(
+            title: String(localized: "Settings..."),
+            target: self,
+            action: #selector(openSettingsClicked)
+        )
+        settingsButton.image = AppKitUI.makeSymbol(named: "gearshape", pointSize: 12)
+        settingsButton.imagePosition = .imageLeading
+        settingsButton.isBordered = false
+        settingsButton.keyEquivalent = ","
+        settingsButton.keyEquivalentModifierMask = .command
+        settingsButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let quitButton = NSButton(
+            title: String(localized: "Quit"),
+            target: self,
+            action: #selector(quitClicked)
+        )
+        quitButton.isBordered = false
+        quitButton.keyEquivalent = "q"
+        quitButton.keyEquivalentModifierMask = .command
+        quitButton.translatesAutoresizingMaskIntoConstraints = false
+
+        footer.addSubview(settingsButton)
+        footer.addSubview(quitButton)
+
+        NSLayoutConstraint.activate([
+            settingsButton.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 14),
+            settingsButton.topAnchor.constraint(equalTo: footer.topAnchor, constant: 10),
+            settingsButton.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -10),
+
+            quitButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -14),
+            quitButton.centerYAnchor.constraint(equalTo: settingsButton.centerYAnchor)
+        ])
+
+        return footer
+    }
+
+    private func render() {
+        networkSummaryLabel.stringValue = viewModel.networkSummary
+
+        let isEmpty = viewModel.shares.isEmpty
+        let isChecking = viewModel.isCheckingAll
+        mountAllButton.isEnabled = !isEmpty && !isChecking
+        mountAllButton.isHidden = isChecking
+        if isChecking {
+            mountAllSpinner.startAnimation(nil)
+        } else {
+            mountAllSpinner.stopAnimation(nil)
+        }
+        mountAllButton.setAccessibilityLabel(
+            isChecking
+                ? String(localized: "Mounting all shares")
+                : String(localized: "Mount all shares")
+        )
+
+        if isEmpty {
+            if scrollView.superview != nil {
+                scrollView.removeFromSuperview()
+            }
+            if emptyStateView.superview == nil {
+                contentContainer.addSubview(emptyStateView)
+                NSLayoutConstraint.activate([
+                    emptyStateView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+                    emptyStateView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+                    emptyStateView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+                    emptyStateView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor)
+                ])
+            }
+        } else {
+            if emptyStateView.superview != nil {
+                emptyStateView.removeFromSuperview()
+            }
+            if scrollView.superview == nil {
+                contentContainer.addSubview(scrollView)
+                NSLayoutConstraint.activate([
+                    scrollView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+                    scrollView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+                    scrollView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+                    scrollView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor)
+                ])
+            }
+            rebuildShareRows()
+        }
+    }
+
+    private func rebuildShareRows() {
+        for subview in sharesStack.arrangedSubviews {
+            sharesStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        for share in viewModel.shares {
+            let status = viewModel.status(for: share)
+            let row = MenuBarShareRowView(
+                share: share,
+                status: status,
+                onPrimaryAction: { [weak self] in
+                    guard let self else { return }
+                    if status.isConnected {
+                        self.viewModel.openInFinder(for: share)
+                        self.onDismiss()
+                    } else {
+                        Task {
+                            await self.viewModel.mountShare(share)
+                        }
+                    }
+                },
+                onToggleAction: { [weak self] in
+                    guard let self else { return }
+                    Task {
+                        await self.viewModel.toggleMount(for: share)
+                    }
+                }
+            )
+            sharesStack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: sharesStack.widthAnchor).isActive = true
+        }
+
+        if view.window == nil {
+            sharesStack.layoutSubtreeIfNeeded()
+        }
+        let contentHeight = sharesStack.fittingSize.height + 16
+        scrollHeightConstraint?.constant = min(max(contentHeight, 48), 320)
+    }
+
+    @objc private func mountAllClicked() {
+        Task {
+            await viewModel.mountAll()
+        }
+    }
+
+    @objc private func openSettingsClicked() {
+        onOpenSettings()
+    }
+
+    @objc private func quitClicked() {
+        NSApplication.shared.terminate(nil)
+    }
+}
+
+private extension AppKitUI {
+    static func makeSymbol(
+        named name: String,
+        pointSize: CGFloat = 13,
+        weight: NSFont.Weight = .regular
+    ) -> NSImage? {
+        makeSymbolImage(named: name, pointSize: pointSize, weight: weight)
+    }
+}
+
+/// Single share row inside the menu bar popover.
+@MainActor
+private final class MenuBarShareRowView: ThemedSurfaceView {
+    private let onPrimaryAction: () -> Void
+    private let onToggleAction: () -> Void
+
+    init(
+        share: ShareConfig,
+        status: MountStatus,
+        onPrimaryAction: @escaping () -> Void,
+        onToggleAction: @escaping () -> Void
+    ) {
+        self.onPrimaryAction = onPrimaryAction
+        self.onToggleAction = onToggleAction
+        super.init(
+            fillColor: .popoverRowBackground,
+            borderColor: .popoverRowBorder,
+            cornerRadius: 8,
+            standardBorderWidth: 0.5,
+            highContrastBorderWidth: 1
+        )
+        setup(share: share, status: status)
+    }
+
+    private func setup(share: ShareConfig, status: MountStatus) {
+
+        let indicatorContainer = NSView()
+        indicatorContainer.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            indicatorContainer.widthAnchor.constraint(equalToConstant: 14),
+            indicatorContainer.heightAnchor.constraint(equalToConstant: 14)
+        ])
+
+        if status.isConnecting {
+            let spinner = NSProgressIndicator()
+            spinner.style = .spinning
+            spinner.controlSize = .small
+            spinner.translatesAutoresizingMaskIntoConstraints = false
+            spinner.startAnimation(nil)
+            indicatorContainer.addSubview(spinner)
+            NSLayoutConstraint.activate([
+                spinner.centerXAnchor.constraint(equalTo: indicatorContainer.centerXAnchor),
+                spinner.centerYAnchor.constraint(equalTo: indicatorContainer.centerYAnchor)
+            ])
+        } else {
+            let imageView = NSImageView()
+            imageView.image = AppKitUI.makeSymbolImage(named: status.symbolName, pointSize: 13)
+            imageView.contentTintColor = status.tint
+            imageView.translatesAutoresizingMaskIntoConstraints = false
+            imageView.setAccessibilityHidden(true)
+            indicatorContainer.addSubview(imageView)
+            NSLayoutConstraint.activate([
+                imageView.centerXAnchor.constraint(equalTo: indicatorContainer.centerXAnchor),
+                imageView.centerYAnchor.constraint(equalTo: indicatorContainer.centerYAnchor)
+            ])
+        }
+
+        let nameLabel = AppKitUI.makeLabel(
+            share.effectiveDisplayName,
+            font: .systemFont(ofSize: 12, weight: .medium),
+            color: .labelColor,
+            singleLine: true
+        )
+        let badge = ProtocolBadgeView(protocolType: share.protocolType)
+
+        let topLine = NSStackView(views: [nameLabel, badge])
+        topLine.orientation = .horizontal
+        topLine.alignment = .centerY
+        topLine.spacing = 6
+        topLine.translatesAutoresizingMaskIntoConstraints = false
+
+        let statusLabel = AppKitUI.makeLabel(
+            status.statusText,
+            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            color: status.labelTint,
+            singleLine: true
+        )
+
+        let textColumn = NSStackView(views: [topLine, statusLabel])
+        textColumn.orientation = .vertical
+        textColumn.alignment = .leading
+        textColumn.spacing = 2
+        textColumn.translatesAutoresizingMaskIntoConstraints = false
+
+        let primaryClickButton = NSButton(title: "", target: self, action: #selector(primaryClicked))
+        primaryClickButton.isBordered = false
+        primaryClickButton.isTransparent = true
+        primaryClickButton.toolTip = rowHelpText(for: share, status: status)
+        primaryClickButton.setAccessibilityLabel("\(share.effectiveDisplayName), \(status.statusText)")
+        primaryClickButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let toggleButton = NSButton(
+            image: AppKitUI.makeSymbolImage(
+                named: status.isConnected ? "eject.fill" : "arrow.clockwise",
+                pointSize: 11
+            ) ?? NSImage(),
+            target: self,
+            action: #selector(toggleClicked)
+        )
+        toggleButton.bezelStyle = .rounded
+        toggleButton.controlSize = .small
+        toggleButton.isEnabled = !status.isConnecting
+        toggleButton.toolTip = status.isConnected
+            ? String(localized: "Unmount share")
+            : String(localized: "Connect share")
+        toggleButton.setAccessibilityLabel(
+            status.isConnected
+                ? String(localized: "Unmount \(share.effectiveDisplayName)")
+                : String(localized: "Connect \(share.effectiveDisplayName)")
+        )
+        toggleButton.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(indicatorContainer)
+        addSubview(textColumn)
+        addSubview(primaryClickButton)
+        addSubview(toggleButton)
+
+        NSLayoutConstraint.activate([
+            indicatorContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            indicatorContainer.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            textColumn.leadingAnchor.constraint(equalTo: indicatorContainer.trailingAnchor, constant: 10),
+            textColumn.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+            textColumn.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            textColumn.trailingAnchor.constraint(lessThanOrEqualTo: toggleButton.leadingAnchor, constant: -8),
+
+            primaryClickButton.leadingAnchor.constraint(equalTo: leadingAnchor),
+            primaryClickButton.topAnchor.constraint(equalTo: topAnchor),
+            primaryClickButton.bottomAnchor.constraint(equalTo: bottomAnchor),
+            primaryClickButton.trailingAnchor.constraint(equalTo: toggleButton.leadingAnchor, constant: -6),
+
+            toggleButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            toggleButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            toggleButton.widthAnchor.constraint(equalToConstant: 28),
+            toggleButton.heightAnchor.constraint(equalToConstant: 22)
+        ])
+    }
+
+    private func rowHelpText(for share: ShareConfig, status: MountStatus) -> String {
+        var base = status.isConnected
+            ? String(localized: "Open in Finder")
+            : String(localized: "Click to connect")
+        if let readOnlyNote = share.protocolType.readOnlyNote {
+            base += " — \(readOnlyNote)"
+        }
+        return base
+    }
+
+    @objc private func primaryClicked() {
+        onPrimaryAction()
+    }
+
+    @objc private func toggleClicked() {
+        onToggleAction()
+    }
+}

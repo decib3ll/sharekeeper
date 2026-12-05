@@ -1,11 +1,11 @@
 import AppKit
 import Foundation
-import Observation
 
-/// `@Observable` `@MainActor` bridge connecting `MountEngine` snapshots and actions to SwiftUI views.
-@Observable
+/// `@MainActor` bridge connecting `MountEngine` snapshots and actions to AppKit controllers.
 @MainActor
 final class AppViewModel {
+    private static let logDateFormatter = ISO8601DateFormatter()
+
     private(set) var shares: [ShareConfig] = []
     private(set) var statuses: [UUID: MountStatus] = [:]
     private(set) var logs: [LogEntry] = []
@@ -15,9 +15,27 @@ final class AppViewModel {
 
     private let engine: MountEngine
     private var observationTask: Task<Void, Never>?
+    private var observers: [UUID: @MainActor () -> Void] = [:]
 
     init(engine: MountEngine) {
         self.engine = engine
+    }
+
+    @discardableResult
+    func addObserver(_ handler: @escaping @MainActor () -> Void) -> UUID {
+        let id = UUID()
+        observers[id] = handler
+        return id
+    }
+
+    func removeObserver(_ id: UUID) {
+        observers.removeValue(forKey: id)
+    }
+
+    private func notifyObservers() {
+        for handler in observers.values {
+            handler()
+        }
     }
 
     func status(for share: ShareConfig) -> MountStatus {
@@ -39,12 +57,34 @@ final class AppViewModel {
             let stream = await engine.snapshots()
             for await snapshot in stream {
                 guard !Task.isCancelled, let self else { break }
-                self.shares = snapshot.shares
-                self.statuses = snapshot.statuses
-                self.logs = snapshot.logs
-                self.preferences = snapshot.preferences
-                self.networkSummary = snapshot.networkSummary
-                self.isCheckingAll = snapshot.isCheckingAll
+                var changed = false
+                if self.shares != snapshot.shares {
+                    self.shares = snapshot.shares
+                    changed = true
+                }
+                if self.statuses != snapshot.statuses {
+                    self.statuses = snapshot.statuses
+                    changed = true
+                }
+                if self.logs != snapshot.logs {
+                    self.logs = snapshot.logs
+                    changed = true
+                }
+                if self.preferences != snapshot.preferences {
+                    self.preferences = snapshot.preferences
+                    changed = true
+                }
+                if self.networkSummary != snapshot.networkSummary {
+                    self.networkSummary = snapshot.networkSummary
+                    changed = true
+                }
+                if self.isCheckingAll != snapshot.isCheckingAll {
+                    self.isCheckingAll = snapshot.isCheckingAll
+                    changed = true
+                }
+                if changed {
+                    self.notifyObservers()
+                }
             }
         }
     }
@@ -116,10 +156,9 @@ final class AppViewModel {
     }
 
     func formattedLogsText() -> String {
-        let formatter = ISO8601DateFormatter()
-        return logs.map { entry in
+        logs.map { entry in
             let proto = entry.protocolLabel.map { " [\($0)]" } ?? ""
-            return "[\(formatter.string(from: entry.timestamp))] [\(entry.level.rawValue.uppercased())]\(proto) [\(entry.shareName)] \(entry.message)"
+            return "[\(Self.logDateFormatter.string(from: entry.timestamp))] [\(entry.level.rawValue.uppercased())]\(proto) [\(entry.shareName)] \(entry.message)"
         }
         .joined(separator: "\n")
     }
