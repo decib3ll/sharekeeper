@@ -1,0 +1,282 @@
+name: Release
+
+# Required repository secrets:
+#   HOMEBREW_TAP_TOKEN          Fine-grained PAT with contents:write on decib3ll/homebrew-tap
+# Optional repository secrets:
+#   CODEBERG_TOKEN              Codeberg token with write access to bell/sharekeeper
+#   MACOS_CERTIFICATE_P12       Base64-encoded .p12 code-signing certificate
+#   MACOS_CERTIFICATE_PASSWORD  Password for the .p12
+#   MACOS_SIGNING_IDENTITY      Certificate identity name (default: ShareKeeper Signing)
+#
+# Without MACOS_CERTIFICATE_P12 the build is ad-hoc signed.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to publish, for example v1.0.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: xcode-27
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+
+    steps:
+      - name: Check out release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+
+      - name: Validate release tag
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Release tag must look like v1.2.3 (got '$TAG')."
+            exit 1
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          xcodebuild -version
+
+      - name: Import signing certificate
+        if: env.MACOS_CERTIFICATE_P12 != ''
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security set-keychain-settings -lut 21600 build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security import "$RUNNER_TEMP/certificate.p12" \
+            -k build.keychain \
+            -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" build.keychain
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r keychain; do
+            EXISTING_KEYCHAINS+=("$keychain")
+          done < <(security list-keychains -d user | tr -d '"')
+          security list-keychains -d user -s build.keychain "${EXISTING_KEYCHAINS[@]}"
+
+          echo "SIGN_IDENTITY=${MACOS_SIGNING_IDENTITY:-ShareKeeper Signing}" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+      - name: Build Release
+        run: |
+          set -euo pipefail
+          SELECTED_IDENTITY="${SIGN_IDENTITY:--}"
+
+          xcodebuild \
+            -project sharekeeper.xcodeproj \
+            -scheme ShareKeeper \
+            -configuration Release \
+            -destination "platform=macOS,arch=arm64" \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="$SELECTED_IDENTITY" \
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
+            build
+
+          APP_PATH="$PWD/build/Release/ShareKeeper.app"
+          test -d "$APP_PATH"
+
+          INFO_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
+          if [ "$INFO_VERSION" != "$VERSION" ]; then
+            echo "::error::Tag version '$VERSION' does not match MARKETING_VERSION '$INFO_VERSION'."
+            exit 1
+          fi
+
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          codesign -dvv "$APP_PATH" 2>&1 | grep -E 'Authority|TeamIdentifier|flags='
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
+
+      - name: Package release artifacts
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$APP_PATH" "dist/ShareKeeper-${VERSION}.zip"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "${APP_PATH}.dSYM" "dist/ShareKeeper-${VERSION}.dSYM.zip"
+
+          (
+            cd dist
+            shasum -a 256 \
+              "ShareKeeper-${VERSION}.zip" \
+              "ShareKeeper-${VERSION}.dSYM.zip" > SHA256SUMS.txt
+          )
+
+          SHA256="$(shasum -a 256 "dist/ShareKeeper-${VERSION}.zip" | awk '{print $1}')"
+          echo "SHA256=$SHA256" >> "$GITHUB_ENV"
+          cat dist/SHA256SUMS.txt
+
+      - name: Prepare release notes
+        run: |
+          cat > release-notes.md <<EOF
+          ShareKeeper ${VERSION}
+
+          ShareKeeper keeps SMB, FTP, NFS, WebDAV, and WebDAVS shares mounted and reconnects them after sleep, network changes, server hiccups, or unexpected unmounts.
+
+          ## Install
+
+          ### Homebrew
+
+          \`\`\`sh
+          brew install --cask decib3ll/tap/sharekeeper
+          \`\`\`
+
+          ### Manual
+
+          Download \`ShareKeeper-${VERSION}.zip\`, move \`ShareKeeper.app\` to \`/Applications\`, then remove the quarantine flag and launch:
+
+          \`\`\`sh
+          xattr -dr com.apple.quarantine /Applications/ShareKeeper.app
+          open /Applications/ShareKeeper.app
+          \`\`\`
+
+          ShareKeeper is self-signed or ad-hoc signed and is not notarized, so macOS will block it on first launch. Only do this for a build you trust. You can also try opening it once and then use **System Settings -> Privacy & Security -> Open Anyway**.
+
+          ## Requirements
+
+          - macOS 27.0 or later
+          - Apple Silicon (\`arm64\`)
+
+          ## Checksums
+
+          See \`SHA256SUMS.txt\` in the release assets.
+          EOF
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "ShareKeeper $VERSION" \
+              --notes-file release-notes.md
+            gh release upload "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber dist/*
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "ShareKeeper $VERSION" \
+              --notes-file release-notes.md \
+              --verify-tag \
+              dist/*
+          fi
+
+      - name: Publish Codeberg release
+        if: env.CODEBERG_TOKEN != ''
+        run: |
+          set -euo pipefail
+          API="https://codeberg.org/api/v1/repos/bell/sharekeeper"
+          AUTH="Authorization: token ${CODEBERG_TOKEN}"
+
+          RELEASE_ID="$(
+            curl -fsS -H "$AUTH" "$API/releases/tags/${TAG}" 2>/dev/null \
+              | jq -r '.id // empty' || true
+          )"
+          BODY="$(jq -Rs . < release-notes.md)"
+
+          if [ -z "$RELEASE_ID" ]; then
+            RELEASE_ID="$(
+              curl -fsS -X POST \
+                -H "$AUTH" \
+                -H "Content-Type: application/json" \
+                -d "$(jq -n \
+                  --arg tag "$TAG" \
+                  --arg name "ShareKeeper $VERSION" \
+                  --argjson body "$BODY" \
+                  '{tag_name: $tag, name: $name, body: $body, draft: false, prerelease: false}')" \
+                "$API/releases" \
+                | jq -r '.id'
+            )"
+          else
+            curl -fsS -X PATCH \
+              -H "$AUTH" \
+              -H "Content-Type: application/json" \
+              -d "$(jq -n \
+                --arg name "ShareKeeper $VERSION" \
+                --argjson body "$BODY" \
+                '{name: $name, body: $body}')" \
+              "$API/releases/$RELEASE_ID" >/dev/null
+          fi
+
+          for asset in dist/*; do
+            NAME="$(basename "$asset")"
+            EXISTING="$(
+              curl -fsS -H "$AUTH" "$API/releases/$RELEASE_ID/assets" \
+                | jq -r --arg name "$NAME" '.[] | select(.name == $name) | .id'
+            )"
+            for ID in $EXISTING; do
+              curl -fsS -X DELETE -H "$AUTH" "$API/releases/$RELEASE_ID/assets/$ID" || true
+            done
+            curl -fsS -X POST \
+              -H "$AUTH" \
+              -F "attachment=@${asset}" \
+              "$API/releases/$RELEASE_ID/assets?name=${NAME}" >/dev/null
+          done
+
+      - name: Update Homebrew tap
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        run: |
+          set -euo pipefail
+          TAP_DIR="$RUNNER_TEMP/homebrew-tap"
+          rm -rf "$TAP_DIR"
+
+          git clone --depth 1 \
+            "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/decib3ll/homebrew-tap.git" \
+            "$TAP_DIR"
+          CASK="$TAP_DIR/Casks/sharekeeper.rb"
+          test -f "$CASK"
+
+          sed -i '' -E "s/version \"[^\"]+\"/version \"${VERSION}\"/" "$CASK"
+          sed -i '' -E "s/sha256 \"[^\"]+\"/sha256 \"${SHA256}\"/" "$CASK"
+
+          git -C "$TAP_DIR" config user.name "github-actions[bot]"
+          git -C "$TAP_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git -C "$TAP_DIR" diff --quiet; then
+            echo "Homebrew tap is already up to date."
+            exit 0
+          fi
+
+          git -C "$TAP_DIR" add Casks/sharekeeper.rb
+          git -C "$TAP_DIR" commit -m "Update ShareKeeper to ${VERSION}"
+          git -C "$TAP_DIR" push
+
+      - name: Warn about missing optional secrets
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN}" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set; the Homebrew tap was not updated."
+          fi
+          if [ -z "${CODEBERG_TOKEN}" ]; then
+            echo "::warning::CODEBERG_TOKEN is not set; the Codeberg release assets were not uploaded."
+          fi

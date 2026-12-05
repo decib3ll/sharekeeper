@@ -179,7 +179,17 @@ The menu bar popover shows each share's status and provides **Mount All**, **Set
 
 ## Contributing
 
-Issues and pull requests are welcome at <https://codeberg.org/bell/sharekeeper>. Keep engine logic actor-isolated, UI on the main actor, and avoid unbounded queues or new dependencies.
+Codeberg is the canonical repository and GitHub is its mirror. Issues and pull requests are welcome at <https://codeberg.org/bell/sharekeeper>. Keep engine logic actor-isolated, UI on the main actor, and avoid unbounded queues or new dependencies.
+
+## Releasing
+
+Push a semantic-version tag such as `v1.0.0`. The GitHub Actions release workflow builds the app on the `xcode-27` runner, publishes the GitHub and Codeberg releases, and updates the `decib3ll/homebrew-tap` cask.
+
+Configure these repository secrets:
+
+- `HOMEBREW_TAP_TOKEN` — fine-grained token with `contents: write` on `decib3ll/homebrew-tap`
+- `CODEBERG_TOKEN` — optional token with write access to `bell/sharekeeper`
+- `MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, and `MACOS_SIGNING_IDENTITY` — optional signing certificate; without them the release is ad-hoc signed
 
 ## License
 
