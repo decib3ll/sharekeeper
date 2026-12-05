@@ -9,15 +9,14 @@ name: Release
 #   MACOS_SIGNING_IDENTITY      Certificate identity name (default: ShareKeeper Signing)
 #
 # Without MACOS_CERTIFICATE_P12 the build is ad-hoc signed.
+#
+# This workflow creates the vX.Y.Z tag and release. Do not push tags manually.
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Existing tag to publish, for example v1.0.0"
+      version:
+        description: "Version to release, for example 1.0.0"
         required: true
         type: string
 
@@ -32,7 +31,8 @@ jobs:
   release:
     runs-on: xcode-27
     env:
-      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      VERSION: ${{ inputs.version }}
+      TAG: v${{ inputs.version }}
       CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
       MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
@@ -40,21 +40,24 @@ jobs:
       MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
 
     steps:
-      - name: Check out release tag
+      - name: Check out repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ env.TAG }}
           fetch-depth: 0
 
-      - name: Validate release tag
+      - name: Validate release version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          VERSION="${TAG#v}"
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Release tag must look like v1.2.3 (got '$TAG')."
+            echo "::error::Version must look like 1.2.3 (got '$VERSION')."
             exit 1
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Tag ${TAG} already exists. Bump the version before releasing."
+            exit 1
+          fi
           xcodebuild -version
 
       - name: Import signing certificate
@@ -186,9 +189,9 @@ jobs:
           else
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
               --title "ShareKeeper $VERSION" \
               --notes-file release-notes.md \
-              --verify-tag \
               dist/*
           fi
 
@@ -212,9 +215,10 @@ jobs:
                 -H "Content-Type: application/json" \
                 -d "$(jq -n \
                   --arg tag "$TAG" \
+                  --arg target "$GITHUB_SHA" \
                   --arg name "ShareKeeper $VERSION" \
                   --argjson body "$BODY" \
-                  '{tag_name: $tag, name: $name, body: $body, draft: false, prerelease: false}')" \
+                  '{tag_name: $tag, target_commitish: $target, name: $name, body: $body, draft: false, prerelease: false}')" \
                 "$API/releases" \
                 | jq -r '.id'
             )"

@@ -183,7 +183,7 @@ Codeberg is the canonical repository and GitHub is its mirror. Issues and pull r
 
 ## Releasing
 
-Push a semantic-version tag such as `v1.0.0`. The GitHub Actions release workflow builds the app on the `xcode-27` runner, publishes the GitHub and Codeberg releases, and updates the `decib3ll/homebrew-tap` cask.
+Run the **Release** workflow from GitHub Actions and enter a semantic version such as `1.0.0`. The workflow creates the `v1.0.0` tag, builds the app on the `xcode-27` runner, publishes the GitHub and Codeberg releases, and updates the `decib3ll/homebrew-tap` cask. Do not push release tags manually.
 
 Configure these repository secrets for a complete release:
 
