@@ -1,0 +1,703 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%@ (%@)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ (%2$@)"
+          }
+        }
+      }
+    },
+    "%@ Retrying in %llds (attempt %lld)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ Retrying in %2$llds (attempt %3$lld)."
+          }
+        }
+      }
+    },
+    "%@ was unreadable (%@). A backup was saved as %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ was unreadable (%2$@). A backup was saved as %3$@."
+          }
+        }
+      }
+    },
+    "%@ was unreadable: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ was unreadable: %2$@"
+          }
+        }
+      }
+    },
+    "%lld seconds" : {
+
+    },
+    "/pub (optional)" : {
+
+    },
+    "A mount operation is already in progress for this share. Try again in a moment." : {
+
+    },
+    "A share already uses this destination: “%@”." : {
+
+    },
+    "About" : {
+
+    },
+    "Account username" : {
+
+    },
+    "Add Share" : {
+
+    },
+    "Added new share configuration." : {
+
+    },
+    "Alerts" : {
+
+    },
+    "Any network (optional)" : {
+
+    },
+    "Application" : {
+
+    },
+    "Authentication failed or permission denied (%d)" : {
+
+    },
+    "Authentication rejected by server (%d)" : {
+
+    },
+    "Cancel" : {
+
+    },
+    "Check Interval" : {
+
+    },
+    "Checking network…" : {
+
+    },
+    "Clear" : {
+
+    },
+    "Click to connect" : {
+
+    },
+    "Configuration" : {
+
+    },
+    "Configured SMB, FTP, NFS, and WebDAV shares are kept mounted automatically across drops, sleep/wake cycles, and network switches." : {
+
+    },
+    "Connect %@" : {
+
+    },
+    "Connect share" : {
+
+    },
+    "Connected" : {
+
+    },
+    "Connected (%@)" : {
+
+    },
+    "Connecting" : {
+
+    },
+    "Connecting…" : {
+
+    },
+    "Connection" : {
+
+    },
+    "Connection refused by server (%d)" : {
+
+    },
+    "Connection timed out (%d)" : {
+
+    },
+    "Copied" : {
+
+    },
+    "Copy Logs" : {
+
+    },
+    "Could not create the application support directory: %@" : {
+
+    },
+    "Could not encode %@." : {
+
+    },
+    "Could not read %@: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Could not read %1$@: %2$@"
+          }
+        }
+      }
+    },
+    "Could not read the saved password. %@" : {
+
+    },
+    "Could not read the saved password: %@" : {
+
+    },
+    "Could not remove Keychain credential: %@" : {
+
+    },
+    "Could not save %@: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Could not save %1$@: %2$@"
+          }
+        }
+      }
+    },
+    "Could not unmount %@; the volume may still be mounted." : {
+
+    },
+    "Could not unmount previous location %@; it may still be mounted." : {
+
+    },
+    "Credentials (Stored in Keychain)" : {
+
+    },
+    "Custom Port" : {
+
+    },
+    "Default (%u)" : {
+
+    },
+    "Delete" : {
+
+    },
+    "Delete Share?" : {
+
+    },
+    "Deleted share configuration." : {
+
+    },
+    "Detected unexpected unmount at %@." : {
+
+    },
+    "Developer" : {
+
+    },
+    "Disconnected" : {
+
+    },
+    "Disconnected — %@" : {
+
+    },
+    "Display Name" : {
+
+    },
+    "Dropped by macOS" : {
+
+    },
+    "Duplicate alerts for the same share and event type are automatically throttled (5-minute cooldown) so flapping networks never flood Notification Center." : {
+
+    },
+    "Enable Location access for ShareKeeper to read the current Wi-Fi SSID, or type it manually." : {
+
+    },
+    "Enable Notifications" : {
+
+    },
+    "Enter a port between 1 and 65535." : {
+
+    },
+    "Error" : {
+
+    },
+    "Error — %@" : {
+
+    },
+    "Event Types" : {
+
+    },
+    "Export Path" : {
+
+    },
+    "FTP" : {
+
+    },
+    "Failed %lld consecutive attempts: %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Failed %1$lld consecutive attempts: %2$@"
+          }
+        }
+      }
+    },
+    "Failed to unmount %@ (volume may be in use)." : {
+
+    },
+    "General" : {
+
+    },
+    "Guest / Anonymous Access" : {
+
+    },
+    "If set, ShareKeeper only attempts mounting when connected to this Wi-Fi network." : {
+
+    },
+    "Invalid configuration" : {
+
+    },
+    "Invalid host or share path for %@." : {
+
+    },
+    "Invalid username or password (%d)" : {
+
+    },
+    "Keychain" : {
+
+    },
+    "Keychain error (%d)." : {
+
+    },
+    "Keychain error (%d): %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Keychain error (%1$d): %2$@"
+          }
+        }
+      }
+    },
+    "Keychain read failed: %@" : {
+
+    },
+    "Keychain save failed: %@" : {
+
+    },
+    "Launch at Login" : {
+
+    },
+    "Loading saved password…" : {
+
+    },
+    "Location Settings" : {
+
+    },
+    "Logs" : {
+
+    },
+    "Mac woke from sleep; waiting 3s for network interfaces." : {
+
+    },
+    "Media" : {
+
+    },
+    "Mount All" : {
+
+    },
+    "Mount Now" : {
+
+    },
+    "Mount URL" : {
+
+    },
+    "Mount all shares" : {
+
+    },
+    "Mount failed: %@" : {
+
+    },
+    "Mounted at %@." : {
+
+    },
+    "Mounted successfully at %@." : {
+
+    },
+    "Mounting all shares" : {
+
+    },
+    "NFS" : {
+
+    },
+    "NetFS error code %d" : {
+
+    },
+    "Network" : {
+
+    },
+    "Network Filter" : {
+
+    },
+    "Network Status:" : {
+
+    },
+    "Network changed: %@." : {
+
+    },
+    "Network connectivity lost." : {
+
+    },
+    "Network is unreachable (%d)" : {
+
+    },
+    "New Share" : {
+
+    },
+    "No Network Shares Configured" : {
+
+    },
+    "No active Wi-Fi SSID detected. You can type the network name manually." : {
+
+    },
+    "No events logged yet." : {
+
+    },
+    "Not Mounted" : {
+
+    },
+    "Not mounted" : {
+
+    },
+    "Notification permission granted." : {
+
+    },
+    "Notification permission was not granted in macOS System Settings." : {
+
+    },
+    "Notification preferences were not saved. %@" : {
+
+    },
+    "Notifications" : {
+
+    },
+    "Notifications are not authorized in macOS System Settings." : {
+
+    },
+    "Notify on automatic recovery / remount" : {
+
+    },
+    "Notify on persistent mount failure (after 3 consecutive failures)" : {
+
+    },
+    "Notify on unexpected disconnect" : {
+
+    },
+    "Offline" : {
+
+    },
+    "Online" : {
+
+    },
+    "Online (%@)" : {
+
+    },
+    "Online (Wi-Fi: %@)" : {
+
+    },
+    "Open Login Items" : {
+
+    },
+    "Open Settings" : {
+
+    },
+    "Open Settings to add SMB, FTP, NFS, or WebDAV shares." : {
+
+    },
+    "Open Settings..." : {
+
+    },
+    "Open in Finder" : {
+
+    },
+    "Password" : {
+
+    },
+    "Periodically verifies mounted shares and reconnects dropped or stale volumes, waiting progressively longer between failed attempts." : {
+
+    },
+    "Protocol" : {
+
+    },
+    "Quit" : {
+
+    },
+    "Reachable and already mounted cleanly at %@." : {
+
+    },
+    "Reachable on port %u and mounted cleanly via %@." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Reachable on port %1$u and mounted cleanly via %2$@."
+          }
+        }
+      }
+    },
+    "Recent Mount & Disconnect Events (Last 50)" : {
+
+    },
+    "Rejected duplicate destination already used by %@." : {
+
+    },
+    "Remote Path" : {
+
+    },
+    "Remounted automatically at %@." : {
+
+    },
+    "Remove Selected Share" : {
+
+    },
+    "Request Permission" : {
+
+    },
+    "Required Wi-Fi SSID" : {
+
+    },
+    "Requires approval in System Settings > Login Items." : {
+
+    },
+    "Reset" : {
+
+    },
+    "Resilience Watchdog" : {
+
+    },
+    "SMB" : {
+
+    },
+    "Save" : {
+
+    },
+    "Saving..." : {
+
+    },
+    "Select or Add a Network Share" : {
+
+    },
+    "Server %@:%u (%@) is unreachable." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Server %1$@:%2$u (%3$@) is unreachable."
+          }
+        }
+      }
+    },
+    "Server %@:%u unreachable." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Server %1$@:%2$u unreachable."
+          }
+        }
+      }
+    },
+    "Server / IP" : {
+
+    },
+    "Server is unreachable (%d)" : {
+
+    },
+    "Settings..." : {
+
+    },
+    "Share Disconnected" : {
+
+    },
+    "Share Mount Failing" : {
+
+    },
+    "Share Name" : {
+
+    },
+    "Share Recovered" : {
+
+    },
+    "Share URL invalid or server unreachable (%d)" : {
+
+    },
+    "Share is already mounted (%d)" : {
+
+    },
+    "Share or export path not found on server (%d)" : {
+
+    },
+    "ShareKeeper" : {
+
+    },
+    "ShareKeeper (%lld of %lld mounted)" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "ShareKeeper (%1$lld of %2$lld mounted)"
+          }
+        }
+      }
+    },
+    "ShareKeeper started." : {
+
+    },
+    "Shares" : {
+
+    },
+    "Stale mount" : {
+
+    },
+    "Stale mount at %@ failed responsiveness check; forcing unmount." : {
+
+    },
+    "Stale mount failed responsiveness check and was reset." : {
+
+    },
+    "Startup" : {
+
+    },
+    "Stored securely in macOS Keychain" : {
+
+    },
+    "System" : {
+
+    },
+    "Test Connection" : {
+
+    },
+    "Testing..." : {
+
+    },
+    "The configuration could not be saved: %@" : {
+
+    },
+    "The password could not be saved: %@" : {
+
+    },
+    "Unable to decode Keychain password data." : {
+
+    },
+    "Unable to encode password as UTF-8 data." : {
+
+    },
+    "Unable to update Login Item: %@" : {
+
+    },
+    "Unavailable / Different Network" : {
+
+    },
+    "Unexpectedly unmounted by macOS. ShareKeeper will attempt to reconnect." : {
+
+    },
+    "Unmount" : {
+
+    },
+    "Unmount %@" : {
+
+    },
+    "Unmount share" : {
+
+    },
+    "Unmounted %@ before deleting the share." : {
+
+    },
+    "Unmounted %@." : {
+
+    },
+    "Unmounted previous location %@ after the connection settings changed." : {
+
+    },
+    "Unreachable" : {
+
+    },
+    "Unsupported or unavailable protocol endpoint (%d)" : {
+
+    },
+    "Untitled Share" : {
+
+    },
+    "Updated share configuration." : {
+
+    },
+    "Use Current" : {
+
+    },
+    "User notifications enabled." : {
+
+    },
+    "Username" : {
+
+    },
+    "Volume unmounted unexpectedly at %@." : {
+
+    },
+    "Waiting for Wi-Fi “%@”" : {
+
+    },
+    "Watchdog" : {
+
+    },
+    "Watchdog interval updated to %@." : {
+
+    },
+    "Watchdog interval was not saved. %@" : {
+
+    },
+    "WebDAV (HTTP)" : {
+
+    },
+    "WebDAVS (HTTPS)" : {
+
+    },
+    "Website" : {
+
+    },
+    "Wi-Fi SSID mismatch (required “%@”, current: %@)." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Wi-Fi SSID mismatch (required “%1$@”, current: %2$@)."
+          }
+        }
+      }
+    },
+    "Wrong Wi-Fi" : {
+
+    },
+    "codeberg.org/bell" : {
+
+    },
+    "e.g. 192.168.1.50 or nas.local" : {
+
+    },
+    "e.g. Home NAS Media" : {
+
+    },
+    "macOS mounts native FTP volumes as read-only by OS design." : {
+
+    },
+    "“%@” will be disconnected and removed from ShareKeeper, including its saved password." : {
+
+    }
+  },
+  "version" : "1.0"
+}

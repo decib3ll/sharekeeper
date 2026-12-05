@@ -1,0 +1,374 @@
+import AppKit
+import Foundation
+
+/// Central resilience actor orchestrating shares, mount state, and UI snapshots.
+/// Retry policy, logging, and reconciliation serialization live in dedicated types.
+actor MountEngine {
+    static let persistentFailureThreshold = 3
+
+    let configStore: ConfigStore
+    let keychain: any KeychainStoring
+    let mounter: any ShareMounting
+    let networkMonitor: NetworkMonitor
+    let notificationManager: any NotificationManaging
+
+    let retryScheduler = RetryScheduler()
+    let reconciliationGate = ReconciliationGate()
+
+    var shares: [ShareConfig] = []
+    var statuses: [UUID: MountStatus] = [:]
+    var logStore = MountLogStore()
+    var preferences = AppPreferences()
+    var networkSummary = String(localized: "Checking network…")
+    var isCheckingAll = false
+
+    var inFlightShareIDs: Set<UUID> = []
+    var manuallyUnmountedShareIDs: Set<UUID> = []
+    var sharesPendingRecoveryAlert: Set<UUID> = []
+    var previouslyConnectedShareIDs: Set<UUID> = []
+    var trackedMountPoints: [UUID: URL] = [:]
+
+    var hasLoadedInitialState = false
+    var initialStateTask: Task<Void, Never>?
+    var hasStarted = false
+    var lastNetworkSnapshot: NetworkSnapshot?
+
+    var watchdogTask: Task<Void, Never>?
+    var networkTask: Task<Void, Never>?
+    var networkDebounceTask: Task<Void, Never>?
+    var wakeGraceTask: Task<Void, Never>?
+    var workspaceObserverTasks: [Task<Void, Never>] = []
+
+    var snapshotContinuations: [UUID: AsyncStream<MountEngineSnapshot>.Continuation] = [:]
+
+    init(
+        configStore: ConfigStore,
+        keychain: any KeychainStoring,
+        mounter: any ShareMounting,
+        networkMonitor: NetworkMonitor,
+        notificationManager: any NotificationManaging
+    ) {
+        self.configStore = configStore
+        self.keychain = keychain
+        self.mounter = mounter
+        self.networkMonitor = networkMonitor
+        self.notificationManager = notificationManager
+    }
+
+    // MARK: - Observation & Lifecycle
+
+    /// Subscribes to live immutable snapshots of shares, mount statuses, logs, and preferences.
+    func snapshots() -> AsyncStream<MountEngineSnapshot> {
+        let id = UUID()
+        return AsyncStream { continuation in
+            snapshotContinuations[id] = continuation
+            continuation.yield(currentSnapshot())
+            continuation.onTermination = { [weak self] _ in
+                Task {
+                    await self?.removeSnapshotContinuation(id: id)
+                }
+            }
+        }
+    }
+
+    func start() async {
+        await loadInitialStateIfNeeded()
+        guard !hasStarted else { return }
+        hasStarted = true
+
+        appendLog(shareName: String(localized: "System"), level: .info, message: String(localized: "ShareKeeper started."))
+        observeWorkspaceNotifications()
+        observeNetworkChanges()
+        restartWatchdogTimer()
+
+        await reconcileAndMount(forceRetry: true)
+    }
+
+    func loadInitialStateIfNeeded() async {
+        if hasLoadedInitialState {
+            return
+        }
+        if let initialStateTask {
+            await initialStateTask.value
+            return
+        }
+
+        // Actor methods are reentrant, so concurrent callers must await the same
+        // load rather than observing an empty in-memory state.
+        let task = Task {
+            await self.loadInitialState()
+            self.hasLoadedInitialState = true
+            self.initialStateTask = nil
+            self.publishSnapshot()
+        }
+        initialStateTask = task
+        await task.value
+    }
+
+    private func loadInitialState() async {
+        do {
+            shares = try await configStore.loadShares()
+        } catch {
+            shares = []
+            appendLog(
+                shareName: String(localized: "Configuration"),
+                level: .error,
+                message: error.localizedDescription
+            )
+        }
+
+        do {
+            preferences = try await configStore.loadPreferences()
+        } catch {
+            preferences = AppPreferences()
+            appendLog(
+                shareName: String(localized: "Configuration"),
+                level: .error,
+                message: error.localizedDescription
+            )
+        }
+
+        for share in shares where statuses[share.id] == nil {
+            statuses[share.id] = .notMounted
+        }
+
+        await notificationManager.updatePreferences(preferences.notifications)
+    }
+
+    func removeSnapshotContinuation(id: UUID) {
+        snapshotContinuations.removeValue(forKey: id)
+    }
+
+    func currentSnapshot() -> MountEngineSnapshot {
+        MountEngineSnapshot(
+            shares: shares,
+            statuses: statuses,
+            logs: logStore.entries,
+            preferences: preferences,
+            networkSummary: networkSummary,
+            isCheckingAll: isCheckingAll
+        )
+    }
+
+    func publishSnapshot() {
+        let snapshot = currentSnapshot()
+        for continuation in snapshotContinuations.values {
+            continuation.yield(snapshot)
+        }
+    }
+
+    // MARK: - Preferences
+
+    func updateWatchdogInterval(_ interval: WatchdogInterval) async {
+        await loadInitialStateIfNeeded()
+        guard preferences.watchdogInterval != interval else { return }
+
+        let previous = preferences.watchdogInterval
+        preferences.watchdogInterval = interval
+
+        if let error = await persistPreferences() {
+            preferences.watchdogInterval = previous
+            appendLog(
+                shareName: String(localized: "Configuration"),
+                level: .error,
+                message: String(localized: "Watchdog interval was not saved. \(error)")
+            )
+            publishSnapshot()
+            return
+        }
+
+        if hasStarted {
+            restartWatchdogTimer()
+        }
+        appendLog(
+            shareName: String(localized: "Watchdog"),
+            level: .info,
+            message: String(localized: "Watchdog interval updated to \(interval.label).")
+        )
+        publishSnapshot()
+    }
+
+    func updateNotificationPreferences(_ newPreferences: NotificationPreferences) async -> NotificationPreferences {
+        await loadInitialStateIfNeeded()
+
+        var resolved = newPreferences
+        if resolved.isEnabled && !preferences.notifications.isEnabled {
+            let granted = await notificationManager.requestAuthorization()
+            if !granted {
+                resolved.isEnabled = false
+                appendLog(
+                    shareName: String(localized: "Notifications"),
+                    level: .warning,
+                    message: String(localized: "Notification permission was not granted in macOS System Settings.")
+                )
+            } else {
+                appendLog(
+                    shareName: String(localized: "Notifications"),
+                    level: .info,
+                    message: String(localized: "User notifications enabled.")
+                )
+            }
+        }
+
+        let previous = preferences.notifications
+        preferences.notifications = resolved
+        await notificationManager.updatePreferences(resolved)
+
+        if let error = await persistPreferences() {
+            preferences.notifications = previous
+            await notificationManager.updatePreferences(previous)
+            appendLog(
+                shareName: String(localized: "Configuration"),
+                level: .error,
+                message: String(localized: "Notification preferences were not saved. \(error)")
+            )
+            publishSnapshot()
+            return previous
+        }
+
+        publishSnapshot()
+        return resolved
+    }
+
+    func notificationAuthorizationStatus() async -> NotificationAuthorizationStatus {
+        await notificationManager.authorizationStatus()
+    }
+
+    @discardableResult
+    func requestNotificationAuthorization() async -> Bool {
+        let granted = await notificationManager.requestAuthorization()
+        appendLog(
+            shareName: String(localized: "Notifications"),
+            level: granted ? .info : .warning,
+            message: granted
+                ? String(localized: "Notification permission granted.")
+                : String(localized: "Notification permission was not granted in macOS System Settings.")
+        )
+        publishSnapshot()
+        return granted
+    }
+
+    // MARK: - User Actions
+
+    func mountAll() async {
+        await loadInitialStateIfNeeded()
+        for share in shares {
+            manuallyUnmountedShareIDs.remove(share.id)
+            await resetBackoff(for: share.id)
+        }
+        await reconcileAndMount(forceRetry: true)
+    }
+
+    func mountShare(id shareID: UUID, forceRetry: Bool = true) async {
+        await loadInitialStateIfNeeded()
+        guard let share = shares.first(where: { $0.id == shareID }) else { return }
+
+        if forceRetry {
+            manuallyUnmountedShareIDs.remove(shareID)
+            await resetBackoff(for: shareID)
+        }
+
+        let mountedVolumes = await mounter.discoverMountedNetworkVolumes()
+        await ensureMounted(share: share, mountedVolumes: mountedVolumes, forceRetry: forceRetry)
+    }
+
+    func unmountShare(id shareID: UUID) async {
+        await loadInitialStateIfNeeded()
+        guard let share = shares.first(where: { $0.id == shareID }) else { return }
+
+        await resetBackoff(for: shareID)
+        sharesPendingRecoveryAlert.remove(shareID)
+
+        guard let mountURL = currentMountPoint(for: share) else {
+            statuses[shareID] = .disconnected(lastError: nil)
+            publishSnapshot()
+            return
+        }
+
+        manuallyUnmountedShareIDs.insert(shareID)
+        let didUnmount = await mounter.unmountVolume(at: mountURL, forceOnFailure: false)
+        if didUnmount {
+            trackedMountPoints.removeValue(forKey: shareID)
+            statuses[shareID] = .disconnected(lastError: nil)
+            appendLog(
+                shareName: share.effectiveDisplayName,
+                protocolLabel: share.protocolType.shortBadge,
+                level: .info,
+                message: String(localized: "Unmounted \(mountURL.path).")
+            )
+        } else {
+            manuallyUnmountedShareIDs.remove(shareID)
+            appendLog(
+                shareName: share.effectiveDisplayName,
+                protocolLabel: share.protocolType.shortBadge,
+                level: .warning,
+                message: String(localized: "Failed to unmount \(mountURL.path) (volume may be in use).")
+            )
+        }
+        publishSnapshot()
+    }
+
+    func toggleMount(for shareID: UUID) async {
+        let isConnected = statuses[shareID]?.isConnected ?? false
+        if isConnected {
+            await unmountShare(id: shareID)
+        } else {
+            await mountShare(id: shareID, forceRetry: true)
+        }
+    }
+
+    // MARK: - Logs
+
+    func clearLogs() {
+        logStore.clear()
+        publishSnapshot()
+    }
+
+    // MARK: - Persistence & Helpers
+
+    /// Returns a user-facing error message, or `nil` on success.
+    func persistShares(_ newShares: [ShareConfig]) async -> String? {
+        do {
+            try await configStore.saveShares(newShares)
+            return nil
+        } catch {
+            appendLog(
+                shareName: String(localized: "Configuration"),
+                level: .error,
+                message: error.localizedDescription
+            )
+            return error.localizedDescription
+        }
+    }
+
+    /// Returns a user-facing error message, or `nil` on success.
+    func persistPreferences() async -> String? {
+        do {
+            try await configStore.savePreferences(preferences)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    func currentMountPoint(for share: ShareConfig) -> URL? {
+        if case let .connected(mountPoint) = statuses[share.id] {
+            return mountPoint
+        }
+        return trackedMountPoints[share.id]
+    }
+
+    func appendLog(
+        shareName: String,
+        protocolLabel: String? = nil,
+        level: LogEntry.Level,
+        message: String
+    ) {
+        logStore.append(
+            shareName: shareName,
+            protocolLabel: protocolLabel,
+            level: level,
+            message: message
+        )
+    }
+}
