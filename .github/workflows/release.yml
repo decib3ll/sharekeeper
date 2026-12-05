@@ -1,9 +1,9 @@
 name: Release
 
-# Required repository secrets:
+# Repository secrets for a complete release:
 #   HOMEBREW_TAP_TOKEN          Fine-grained PAT with contents:write on decib3ll/homebrew-tap
-# Optional repository secrets:
 #   CODEBERG_TOKEN              Codeberg token with write access to bell/sharekeeper
+# Optional signing secrets:
 #   MACOS_CERTIFICATE_P12       Base64-encoded .p12 code-signing certificate
 #   MACOS_CERTIFICATE_PASSWORD  Password for the .p12
 #   MACOS_SIGNING_IDENTITY      Certificate identity name (default: ShareKeeper Signing)
@@ -272,7 +272,7 @@ jobs:
           git -C "$TAP_DIR" commit -m "Update ShareKeeper to ${VERSION}"
           git -C "$TAP_DIR" push
 
-      - name: Warn about missing optional secrets
+      - name: Warn about missing release secrets
         run: |
           if [ -z "${HOMEBREW_TAP_TOKEN}" ]; then
             echo "::warning::HOMEBREW_TAP_TOKEN is not set; the Homebrew tap was not updated."

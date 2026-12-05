@@ -185,10 +185,10 @@ Codeberg is the canonical repository and GitHub is its mirror. Issues and pull r
 
 Push a semantic-version tag such as `v1.0.0`. The GitHub Actions release workflow builds the app on the `xcode-27` runner, publishes the GitHub and Codeberg releases, and updates the `decib3ll/homebrew-tap` cask.
 
-Configure these repository secrets:
+Configure these repository secrets for a complete release:
 
 - `HOMEBREW_TAP_TOKEN` — fine-grained token with `contents: write` on `decib3ll/homebrew-tap`
-- `CODEBERG_TOKEN` — optional token with write access to `bell/sharekeeper`
+- `CODEBERG_TOKEN` — token with write access to `bell/sharekeeper`
 - `MACOS_CERTIFICATE_P12`, `MACOS_CERTIFICATE_PASSWORD`, and `MACOS_SIGNING_IDENTITY` — optional signing certificate; without them the release is ad-hoc signed
 
 ## License
