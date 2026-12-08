@@ -187,7 +187,10 @@ nonisolated struct MountEngineSnapshot: Equatable, Sendable {
     let statuses: [UUID: MountStatus]
     let connectedMountPoints: [UUID: [URL]]
     let retryStates: [UUID: ShareRetryState]
+    let diagnostics: [UUID: ConnectionDiagnostic]
+    let connectionSummaries: [UUID: ShareConnectionSummary]
     let logs: [LogEntry]
+    let persistedHistoryCount: Int
     let preferences: AppPreferences
     let networkSummary: String
     let isCheckingAll: Bool
@@ -197,7 +200,10 @@ nonisolated struct MountEngineSnapshot: Equatable, Sendable {
         statuses: [UUID: MountStatus],
         connectedMountPoints: [UUID: [URL]] = [:],
         retryStates: [UUID: ShareRetryState] = [:],
+        diagnostics: [UUID: ConnectionDiagnostic] = [:],
+        connectionSummaries: [UUID: ShareConnectionSummary] = [:],
         logs: [LogEntry],
+        persistedHistoryCount: Int = 0,
         preferences: AppPreferences,
         networkSummary: String,
         isCheckingAll: Bool
@@ -206,7 +212,10 @@ nonisolated struct MountEngineSnapshot: Equatable, Sendable {
         self.statuses = statuses
         self.connectedMountPoints = connectedMountPoints
         self.retryStates = retryStates
+        self.diagnostics = diagnostics
+        self.connectionSummaries = connectionSummaries
         self.logs = logs
+        self.persistedHistoryCount = persistedHistoryCount
         self.preferences = preferences
         self.networkSummary = networkSummary
         self.isCheckingAll = isCheckingAll
@@ -217,7 +226,10 @@ nonisolated struct MountEngineSnapshot: Equatable, Sendable {
         statuses: [:],
         connectedMountPoints: [:],
         retryStates: [:],
+        diagnostics: [:],
+        connectionSummaries: [:],
         logs: [],
+        persistedHistoryCount: 0,
         preferences: AppPreferences(),
         networkSummary: String(localized: "Checking network…"),
         isCheckingAll: false

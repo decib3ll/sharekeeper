@@ -1,5 +1,6 @@
 import CoreLocation
 import CoreWLAN
+import Darwin
 import Foundation
 import Network
 import os
@@ -126,8 +127,8 @@ final class WiFiSSIDResolver: NSObject, CLLocationManagerDelegate {
     }
 }
 
-/// Monitors OS network interface transitions via `NWPathMonitor` and runs fast TCP reachability probes.
-nonisolated final class NetworkMonitor: Sendable {
+/// Monitors OS network interface transitions via `NWPathMonitor` and runs fast DNS/TCP probes.
+nonisolated final class NetworkMonitor: NetworkProbing, Sendable {
     private final class TimeoutWorkBox: @unchecked Sendable {
         let item: DispatchWorkItem
         init(block: @escaping @Sendable () -> Void) {
@@ -144,13 +145,21 @@ nonisolated final class NetworkMonitor: Sendable {
         attributes: .concurrent
     )
 
+    private static let dnsQueue = DispatchQueue(
+        label: "org.codeberg.bell.sharekeeper.dns-probe",
+        qos: .utility,
+        attributes: .concurrent
+    )
+
     private let queue = DispatchQueue(label: "org.codeberg.bell.sharekeeper.network-monitor", qos: .utility)
+    private let latestSnapshotBox = OSAllocatedUnfairLock<NetworkSnapshot?>(initialState: nil)
 
     /// Streams network path and interface transitions using `NWPathMonitor`.
     func pathUpdates() -> AsyncStream<NetworkSnapshot> {
         AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let monitor = NWPathMonitor()
             let lastSnapshotBox = OSAllocatedUnfairLock<NetworkSnapshot?>(initialState: nil)
+            let latestBox = latestSnapshotBox
             monitor.pathUpdateHandler = { path in
                 let isSatisfied = path.status == .satisfied
                 let interfaces = path.availableInterfaces
@@ -164,6 +173,7 @@ nonisolated final class NetworkMonitor: Sendable {
                     interfaceSignature: interfaces,
                     wifiSSID: ssid
                 )
+                latestBox.withLock { $0 = snapshot }
                 let changed = lastSnapshotBox.withLock { last -> Bool in
                     guard snapshot != last else { return false }
                     last = snapshot
@@ -180,6 +190,10 @@ nonisolated final class NetworkMonitor: Sendable {
         }
     }
 
+    func currentPathSnapshot() async -> NetworkSnapshot? {
+        latestSnapshotBox.withLock { $0 }
+    }
+
     /// Queries the active Wi-Fi interface SSID when available.
     /// Note: On macOS 14+, CoreWLAN returns `nil` unless Location Services permission is granted.
     static func currentWiFiSSID() -> String? {
@@ -188,6 +202,140 @@ nonisolated final class NetworkMonitor: Sendable {
 
     func currentWiFiSSID() -> String? {
         Self.currentWiFiSSID()
+    }
+
+    /// Resolves a hostname using `getaddrinfo` on a utility queue bounded by `AsyncTimeout`.
+    /// IPv4 and IPv6 literals skip DNS lookup immediately.
+    func resolveHost(
+        _ host: String,
+        timeoutSeconds: TimeInterval = 2.0
+    ) async -> HostResolutionResult {
+        await Self.resolveHost(host, timeoutSeconds: timeoutSeconds)
+    }
+
+    static func resolveHost(
+        _ host: String,
+        timeoutSeconds: TimeInterval = 2.0
+    ) async -> HostResolutionResult {
+        let trimmed = host
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+
+        guard !trimmed.isEmpty else {
+            return .invalidHost
+        }
+
+        if isIPLiteral(trimmed) {
+            return .resolved(addresses: [trimmed], skippedIPLiteral: true)
+        }
+
+        guard isSyntacticallyValidHostname(trimmed) else {
+            return .invalidHost
+        }
+
+        return await AsyncTimeout.runBlocking(
+            seconds: max(0.2, timeoutSeconds),
+            on: Self.dnsQueue,
+            fallback: .timedOut
+        ) {
+            Self.performGetAddrInfo(host: trimmed)
+        }
+    }
+
+    /// Returns `true` when `host` is a valid IPv4 or IPv6 literal (with optional `%zone` suffix).
+    static func isIPLiteral(_ host: String) -> Bool {
+        let stripped = host
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        guard !stripped.isEmpty else { return false }
+
+        var addr4 = in_addr()
+        if inet_pton(AF_INET, stripped, &addr4) == 1 {
+            return true
+        }
+
+        let ipv6Candidate = stripped.split(separator: "%", maxSplits: 1, omittingEmptySubsequences: false)
+            .first
+            .map(String.init) ?? stripped
+        var addr6 = in6_addr()
+        if inet_pton(AF_INET6, ipv6Candidate, &addr6) == 1 {
+            return true
+        }
+        return false
+    }
+
+    private static func isSyntacticallyValidHostname(_ host: String) -> Bool {
+        guard !host.isEmpty, host.count <= 253 else {
+            return false
+        }
+        let invalidCharacters = CharacterSet.whitespacesAndNewlines
+            .union(.controlCharacters)
+            .union(CharacterSet(charactersIn: "/\\?#@:"))
+        if host.rangeOfCharacter(from: invalidCharacters) != nil {
+            return false
+        }
+        if host.hasPrefix(".") || host.hasSuffix(".") || host.contains("..") {
+            return false
+        }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        return labels.allSatisfy { !$0.isEmpty && $0.count <= 63 }
+    }
+
+    private static func performGetAddrInfo(host: String) -> HostResolutionResult {
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = Int32(SOCK_STREAM)
+
+        var resultPointer: UnsafeMutablePointer<addrinfo>?
+        let status = getaddrinfo(host, nil, &hints, &resultPointer)
+        guard status == 0 else {
+            switch status {
+            case EAI_NONAME, EAI_NODATA:
+                return .notFound
+            case EAI_AGAIN, EAI_FAIL:
+                return .temporaryFailure
+            case EAI_BADFLAGS, EAI_FAMILY, EAI_SERVICE, EAI_SOCKTYPE:
+                return .invalidHost
+            case EAI_SYSTEM:
+                return errno == ETIMEDOUT ? .timedOut : .temporaryFailure
+            default:
+                return .temporaryFailure
+            }
+        }
+
+        defer {
+            if let resultPointer {
+                freeaddrinfo(resultPointer)
+            }
+        }
+
+        var addresses: [String] = []
+        var seen: Set<String> = []
+        var cursor = resultPointer
+        var hostBuffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+
+        while let info = cursor {
+            if let addr = info.pointee.ai_addr {
+                let err = getnameinfo(
+                    addr,
+                    info.pointee.ai_addrlen,
+                    &hostBuffer,
+                    socklen_t(hostBuffer.count),
+                    nil,
+                    0,
+                    NI_NUMERICHOST
+                )
+                if err == 0 {
+                    let ipString = String(cString: hostBuffer)
+                    if !ipString.isEmpty && seen.insert(ipString).inserted {
+                        addresses.append(ipString)
+                    }
+                }
+            }
+            cursor = info.pointee.ai_next
+        }
+
+        return addresses.isEmpty ? .notFound : .resolved(addresses: addresses, skippedIPLiteral: false)
     }
 
     /// Fast, non-blocking TCP reachability probe bounded by a strict timeout.

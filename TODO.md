@@ -6,17 +6,17 @@
   - [x] Detect active SMB, NFS, FTP, WebDAV, and WebDAVS mounts
   - [x] Review detected settings before saving
   - [x] Enter credentials and save one share at a time
-- [ ] Improve connection diagnostics
-  - [ ] Report DNS, reachability, authentication, and share-path failures
-  - [ ] Offer a clear next step for each failure
-  - [ ] Add a secret-safe diagnostic report copy action
+- [x] Improve connection diagnostics
+  - [x] Report DNS, reachability, authentication, and share-path failures
+  - [x] Offer a clear next step for each failure
+  - [x] Add a secret-safe diagnostic report copy action
 - [x] Add per-share reconnect controls
   - [x] Pause automatic reconnect
   - [x] Retry immediately
   - [x] Customize retry behavior
-- [ ] Persist diagnostics and connection history
-  - [ ] Export event history
-  - [ ] Keep support-friendly logs beyond the bounded in-memory history
+- [x] Persist diagnostics and connection history
+  - [x] Export event history
+  - [x] Keep support-friendly logs beyond the bounded in-memory history
 - [ ] Support Apple Shortcuts and automation
   - [ ] Add mount and unmount actions
   - [ ] Add test and status actions

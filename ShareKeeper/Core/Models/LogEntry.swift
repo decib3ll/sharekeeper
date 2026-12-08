@@ -1,5 +1,16 @@
 import Foundation
 
+/// High-level category for persisted diagnostic and connection history entries.
+nonisolated enum LogCategory: String, Codable, Hashable, Sendable {
+    case connection
+    case disconnect
+    case diagnostic
+    case configuration
+    case system
+    case network
+    case credentials
+}
+
 /// Timestamped diagnostic event recorded by the mount engine.
 nonisolated struct LogEntry: Identifiable, Codable, Hashable, Sendable {
     enum Level: String, Codable, Hashable, Sendable {
@@ -28,6 +39,10 @@ nonisolated struct LogEntry: Identifiable, Codable, Hashable, Sendable {
     let protocolLabel: String?
     let level: Level
     let message: String
+    let shareID: UUID?
+    let category: LogCategory?
+    let diagnosticStage: ConnectionFailureStage?
+    let statusCode: Int32?
 
     init(
         id: UUID = UUID(),
@@ -35,7 +50,11 @@ nonisolated struct LogEntry: Identifiable, Codable, Hashable, Sendable {
         shareName: String,
         protocolLabel: String? = nil,
         level: Level,
-        message: String
+        message: String,
+        shareID: UUID? = nil,
+        category: LogCategory? = nil,
+        diagnosticStage: ConnectionFailureStage? = nil,
+        statusCode: Int32? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -43,5 +62,9 @@ nonisolated struct LogEntry: Identifiable, Codable, Hashable, Sendable {
         self.protocolLabel = protocolLabel
         self.level = level
         self.message = message
+        self.shareID = shareID
+        self.category = category
+        self.diagnosticStage = diagnosticStage
+        self.statusCode = statusCode
     }
 }

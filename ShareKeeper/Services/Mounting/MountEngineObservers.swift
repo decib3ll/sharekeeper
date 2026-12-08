@@ -126,13 +126,29 @@ extension MountEngine {
             if !share.isAutoReconnectPaused {
                 sharesPendingRecoveryAlert.insert(share.id)
             }
+            if share.isAutoReconnectPaused {
+                diagnostics[share.id] = DiagnosticClassifier.pausedDiagnostic(
+                    for: share,
+                    underlyingReason: String(localized: "Dropped by macOS")
+                )
+            } else {
+                diagnostics[share.id] = ConnectionDiagnostic(
+                    shareID: share.id,
+                    stage: .unknown,
+                    summary: String(localized: "Volume unmounted unexpectedly at \(standardizedUnmounted.lastPathComponent)."),
+                    nextStep: String(localized: "Checking connectivity and attempting to remount automatically."),
+                    isTransient: true
+                )
+            }
             appendLog(
                 shareName: share.effectiveDisplayName,
                 protocolLabel: share.protocolType.shortBadge,
                 level: .warning,
                 message: share.isAutoReconnectPaused
                     ? String(localized: "Detected unexpected unmount at \(standardizedUnmounted.path) (automatic reconnect is paused).")
-                    : String(localized: "Detected unexpected unmount at \(standardizedUnmounted.path).")
+                    : String(localized: "Detected unexpected unmount at \(standardizedUnmounted.path)."),
+                shareID: share.id,
+                category: .disconnect
             )
             publishSnapshot()
 
@@ -181,7 +197,8 @@ extension MountEngine {
             appendLog(
                 shareName: String(localized: "Network"),
                 level: .info,
-                message: String(localized: "Network changed: \(snapshot.summaryDescription).")
+                message: String(localized: "Network changed: \(snapshot.summaryDescription)."),
+                category: .network
             )
             await resetAllBackoffs()
             publishSnapshot()
@@ -196,7 +213,8 @@ extension MountEngine {
             appendLog(
                 shareName: String(localized: "Network"),
                 level: .warning,
-                message: String(localized: "Network connectivity lost.")
+                message: String(localized: "Network connectivity lost."),
+                category: .network
             )
             for share in shares {
                 if statuses[share.id]?.isConnected == true {
@@ -212,6 +230,8 @@ extension MountEngine {
                     continue
                 }
                 statuses[share.id] = .unreachable
+                let offlineDiagnostic = DiagnosticClassifier.classifyLocalNetworkOffline(for: share)
+                recordDiagnostic(offlineDiagnostic, for: share, logLevel: .warning)
             }
             publishSnapshot()
         }

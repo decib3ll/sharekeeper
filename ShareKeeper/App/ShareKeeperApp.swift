@@ -36,6 +36,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsWindowController?.show()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        guard let dependencies else { return }
+        let appViewModel = dependencies.appViewModel
+        Task { @MainActor in
+            await appViewModel.flushEventHistory()
+        }
+    }
+
     private func configureMainMenu() {
         let mainMenu = NSMenu()
 

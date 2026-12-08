@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class AppDependencies {
     let configStore: ConfigStore
+    let eventHistoryStore: EventHistoryStore
     let keychain: any KeychainStoring
     let mounter: any ShareMounting
     let networkMonitor: NetworkMonitor
@@ -13,6 +14,7 @@ final class AppDependencies {
 
     init() {
         let configStore = ConfigStore()
+        let eventHistoryStore = EventHistoryStore()
         let keychain = KeychainService()
         let mounter = NetFSMounter()
         let networkMonitor = NetworkMonitor()
@@ -22,11 +24,13 @@ final class AppDependencies {
             keychain: keychain,
             mounter: mounter,
             networkMonitor: networkMonitor,
-            notificationManager: notificationManager
+            notificationManager: notificationManager,
+            eventHistoryStore: eventHistoryStore
         )
         let appViewModel = AppViewModel(engine: mountEngine)
 
         self.configStore = configStore
+        self.eventHistoryStore = eventHistoryStore
         self.keychain = keychain
         self.mounter = mounter
         self.networkMonitor = networkMonitor

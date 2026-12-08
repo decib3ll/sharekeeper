@@ -167,6 +167,10 @@ extension MountEngine {
         await resetBackoff(for: share.id)
         manuallyUnmountedShareIDs.remove(share.id)
         sharesPendingRecoveryAlert.remove(share.id)
+        clearDiagnostic(for: share.id)
+        if share.isAutoReconnectPaused {
+            diagnostics[share.id] = DiagnosticClassifier.pausedDiagnostic(for: share)
+        }
         publishSnapshot()
 
         await reconcileAndMount(forceRetry: true)
@@ -189,6 +193,8 @@ extension MountEngine {
         let mountPointsToUnmount = currentMountPoints(for: existing)
         shares = remainingShares
         statuses.removeValue(forKey: shareID)
+        diagnostics.removeValue(forKey: shareID)
+        connectionSummaries.removeValue(forKey: shareID)
         await resetBackoff(for: shareID)
         manuallyUnmountedShareIDs.remove(shareID)
         sharesPendingRecoveryAlert.remove(shareID)
@@ -354,7 +360,9 @@ extension MountEngine {
                         shareName: share.effectiveDisplayName,
                         protocolLabel: share.protocolType.shortBadge,
                         level: .success,
-                        message: String(localized: "Adopted active mount at \(resolved.path).")
+                        message: String(localized: "Adopted active mount at \(resolved.path)."),
+                        shareID: share.id,
+                        category: .connection
                     )
                 }
             }
@@ -363,6 +371,7 @@ extension MountEngine {
                 let primaryKey = ShareConfig.pathKey(for: targetPaths[0])
                 let primaryMountPoint = adoptedPerPath[primaryKey] ?? adoptedPerPath.values.first ?? standardizedMountPoint
                 statuses[share.id] = .connected(mountPoint: primaryMountPoint)
+                recordConnectionSuccess(for: share)
                 publishSnapshot()
                 return .success
             }
@@ -468,15 +477,34 @@ extension MountEngine {
 
         let targetHost = share.normalizedHost
         let targetPort = share.effectivePort
+        let dnsOutcome = await networkMonitor.resolveHost(targetHost, timeoutSeconds: 2.0)
+        guard dnsOutcome.isResolved else {
+            let diagnostic = DiagnosticClassifier.classifyDNSFailure(dnsOutcome, for: share)
+            return ConnectionTestResult(
+                success: false,
+                message: "\(diagnostic.summary) \(diagnostic.nextStep)"
+            )
+        }
+
+        if let pathSnapshot = await networkMonitor.currentPathSnapshot() ?? lastNetworkSnapshot,
+           !pathSnapshot.isSatisfied {
+            let diagnostic = DiagnosticClassifier.classifyLocalNetworkOffline(for: share)
+            return ConnectionTestResult(
+                success: false,
+                message: "\(diagnostic.summary) \(diagnostic.nextStep)"
+            )
+        }
+
         let reachable = await networkMonitor.isTCPReachable(
             host: targetHost,
             port: targetPort,
             timeoutSeconds: 2.0
         )
         guard reachable else {
+            let diagnostic = DiagnosticClassifier.classifyHostUnreachable(for: share)
             return ConnectionTestResult(
                 success: false,
-                message: String(localized: "Server \(targetHost):\(targetPort) (\(share.protocolType.displayName)) is unreachable.")
+                message: "\(diagnostic.summary) \(diagnostic.nextStep)"
             )
         }
 
@@ -530,10 +558,17 @@ extension MountEngine {
                 }
             } else {
                 let errorText = mounter.formatMountError(outcome.status, isGuest: share.isGuestOrAnonymous)
+                let diagnostic = DiagnosticClassifier.classifyNetFSFailure(
+                    status: outcome.status,
+                    isGuest: share.isGuestOrAnonymous,
+                    formattedMessage: errorText,
+                    share: share,
+                    targetPath: path
+                )
                 if targetPaths.count > 1 && !path.isEmpty {
-                    failureMessage = String(localized: "Mount failed for “\(path)”: \(errorText)")
+                    failureMessage = String(localized: "Mount failed for “\(path)”: \(errorText). \(diagnostic.nextStep)")
                 } else {
-                    failureMessage = String(localized: "Mount failed: \(errorText)")
+                    failureMessage = String(localized: "Mount failed: \(errorText). \(diagnostic.nextStep)")
                 }
                 break
             }

@@ -9,8 +9,9 @@ actor MountEngine {
     let configStore: ConfigStore
     let keychain: any KeychainStoring
     let mounter: any ShareMounting
-    let networkMonitor: NetworkMonitor
+    let networkMonitor: any NetworkProbing
     let notificationManager: any NotificationManaging
+    let eventHistoryStore: any EventHistoryStoring
 
     let retryScheduler = RetryScheduler()
     let reconciliationGate = ReconciliationGate()
@@ -19,10 +20,14 @@ actor MountEngine {
     var shares: [ShareConfig] = []
     var statuses: [UUID: MountStatus] = [:]
     var retryStates: [UUID: ShareRetryState] = [:]
+    var diagnostics: [UUID: ConnectionDiagnostic] = [:]
+    var connectionSummaries: [UUID: ShareConnectionSummary] = [:]
     var logStore = MountLogStore()
+    var persistedHistoryCount = 0
     var preferences = AppPreferences()
     var networkSummary = String(localized: "Checking network…")
     var isCheckingAll = false
+    private var hasLoggedHistoryWriteWarning = false
 
     var inFlightShareIDs: Set<UUID> = []
     var manuallyUnmountedShareIDs: Set<UUID> = []
@@ -56,14 +61,16 @@ actor MountEngine {
         configStore: ConfigStore,
         keychain: any KeychainStoring,
         mounter: any ShareMounting,
-        networkMonitor: NetworkMonitor,
-        notificationManager: any NotificationManaging
+        networkMonitor: any NetworkProbing,
+        notificationManager: any NotificationManaging,
+        eventHistoryStore: any EventHistoryStoring = InMemoryEventHistoryStore()
     ) {
         self.configStore = configStore
         self.keychain = keychain
         self.mounter = mounter
         self.networkMonitor = networkMonitor
         self.notificationManager = notificationManager
+        self.eventHistoryStore = eventHistoryStore
     }
 
     // MARK: - Observation & Lifecycle
@@ -89,7 +96,12 @@ actor MountEngine {
         guard !hasStarted else { return }
         hasStarted = true
 
-        appendLog(shareName: String(localized: "System"), level: .info, message: String(localized: "ShareKeeper started."))
+        appendLog(
+            shareName: String(localized: "System"),
+            level: .info,
+            message: String(localized: "ShareKeeper started."),
+            category: .system
+        )
         observeWorkspaceNotifications()
         observeNetworkChanges()
         restartWatchdogTimer()
@@ -119,6 +131,12 @@ actor MountEngine {
     }
 
     private func loadInitialState() async {
+        eventHistoryStore.setWriteFailureHandler { [weak self] reason in
+            Task {
+                await self?.handleHistoryWriteFailure(reason)
+            }
+        }
+
         do {
             shares = try await configStore.loadShares()
         } catch {
@@ -126,7 +144,8 @@ actor MountEngine {
             appendLog(
                 shareName: String(localized: "Configuration"),
                 level: .error,
-                message: error.localizedDescription
+                message: error.localizedDescription,
+                category: .configuration
             )
         }
 
@@ -137,12 +156,28 @@ actor MountEngine {
             appendLog(
                 shareName: String(localized: "Configuration"),
                 level: .error,
-                message: error.localizedDescription
+                message: error.localizedDescription,
+                category: .configuration
             )
         }
 
-        for share in shares where statuses[share.id] == nil {
-            statuses[share.id] = .notMounted
+        let hydration = await eventHistoryStore.hydrate(maxRecentCount: 50, shares: shares)
+        logStore.hydrate(with: hydration.recentEntries)
+        connectionSummaries = hydration.connectionSummaries
+        persistedHistoryCount = hydration.totalCount
+
+        if let pathSnapshot = await networkMonitor.currentPathSnapshot() {
+            lastNetworkSnapshot = pathSnapshot
+            networkSummary = pathSnapshot.summaryDescription
+        }
+
+        for share in shares {
+            if statuses[share.id] == nil {
+                statuses[share.id] = .notMounted
+            }
+            if share.isAutoReconnectPaused, diagnostics[share.id] == nil {
+                diagnostics[share.id] = DiagnosticClassifier.pausedDiagnostic(for: share)
+            }
         }
 
         await notificationManager.updatePreferences(preferences.notifications)
@@ -158,7 +193,10 @@ actor MountEngine {
             statuses: statuses,
             connectedMountPoints: orderedConnectedMountPoints(),
             retryStates: retryStates,
+            diagnostics: diagnostics,
+            connectionSummaries: connectionSummaries,
             logs: logStore.entries,
+            persistedHistoryCount: persistedHistoryCount,
             preferences: preferences,
             networkSummary: networkSummary,
             isCheckingAll: isCheckingAll
@@ -380,21 +418,45 @@ actor MountEngine {
         if paused {
             await resetBackoff(for: shareID)
             sharesPendingRecoveryAlert.remove(shareID)
+            if statuses[shareID]?.isConnecting == true {
+                statuses[shareID] = .notMounted
+            }
+            let reasonText: String? = {
+                switch statuses[shareID] {
+                case .connected, .notMounted, .none:
+                    return nil
+                case let .disconnected(lastError):
+                    return lastError
+                default:
+                    return statuses[shareID]?.statusText
+                }
+            }()
+            diagnostics[shareID] = DiagnosticClassifier.pausedDiagnostic(
+                for: share,
+                underlyingReason: reasonText
+            )
             appendLog(
                 shareName: share.effectiveDisplayName,
                 protocolLabel: share.protocolType.shortBadge,
                 level: .info,
-                message: String(localized: "Paused automatic reconnect.")
+                message: String(localized: "Paused automatic reconnect."),
+                shareID: shareID,
+                category: .configuration
             )
             publishSnapshot()
         } else {
             manuallyUnmountedShareIDs.remove(shareID)
             await resetBackoff(for: shareID)
+            if diagnostics[shareID]?.stage == .paused {
+                diagnostics.removeValue(forKey: shareID)
+            }
             appendLog(
                 shareName: share.effectiveDisplayName,
                 protocolLabel: share.protocolType.shortBadge,
                 level: .info,
-                message: String(localized: "Resumed automatic reconnect.")
+                message: String(localized: "Resumed automatic reconnect."),
+                shareID: shareID,
+                category: .configuration
             )
             publishSnapshot()
 
@@ -421,6 +483,7 @@ actor MountEngine {
         guard !mountURLs.isEmpty else {
             trackedMountPoints.removeValue(forKey: shareID)
             statuses[shareID] = .disconnected(lastError: nil)
+            clearDiagnostic(for: shareID)
             publishSnapshot()
             return
         }
@@ -465,6 +528,7 @@ actor MountEngine {
         } else {
             trackedMountPoints.removeValue(forKey: shareID)
             statuses[shareID] = .disconnected(lastError: nil)
+            clearDiagnostic(for: shareID)
         }
         publishSnapshot()
     }
@@ -478,11 +542,66 @@ actor MountEngine {
         }
     }
 
-    // MARK: - Logs
+    // MARK: - Logs & History
 
-    func clearLogs() {
+    @discardableResult
+    func clearLogs(includeHistory: Bool = true) async -> Bool {
         logStore.clear()
+        guard includeHistory else {
+            publishSnapshot()
+            return true
+        }
+        do {
+            try await eventHistoryStore.clear()
+            persistedHistoryCount = 0
+            connectionSummaries.removeAll()
+            hasLoggedHistoryWriteWarning = false
+            publishSnapshot()
+            return true
+        } catch {
+            persistedHistoryCount = await eventHistoryStore.retainedCount()
+            appendLog(
+                shareName: String(localized: "History"),
+                level: .warning,
+                message: String(localized: "Recent logs were cleared, but persisted event history could not be deleted: \(error.localizedDescription)"),
+                category: .system,
+                persistToHistory: false
+            )
+            publishSnapshot()
+            return false
+        }
+    }
+
+    func flushEventHistory() async {
+        await eventHistoryStore.flush()
+    }
+
+    func exportEventHistory(to url: URL) async throws -> Int {
+        let count = try await eventHistoryStore.exportHistory(
+            to: url,
+            appVersion: DiagnosticReportBuilder.currentAppVersionString(),
+            osVersion: DiagnosticReportBuilder.currentOSVersionString()
+        )
+        persistedHistoryCount = count
         publishSnapshot()
+        return count
+    }
+
+    func handleHistoryWriteFailure(_ reason: String) {
+        guard !hasLoggedHistoryWriteWarning else { return }
+        hasLoggedHistoryWriteWarning = true
+        appendLog(
+            shareName: String(localized: "History"),
+            level: .warning,
+            message: String(localized: "Event history could not be saved to disk: \(reason)"),
+            category: .system,
+            persistToHistory: false
+        )
+        publishSnapshot()
+    }
+
+    nonisolated var historyRetentionPolicy: EventHistoryRetentionPolicy {
+        eventHistoryStore.retentionPolicy
     }
 
     // MARK: - Persistence & Helpers
@@ -569,17 +688,95 @@ actor MountEngine {
         }
     }
 
+    func recordDiagnostic(
+        _ diagnostic: ConnectionDiagnostic,
+        for share: ShareConfig,
+        logLevel: LogEntry.Level = .error,
+        logMessage: String? = nil,
+        forceLog: Bool = false
+    ) {
+        let safeDiagnostic = DiagnosticRedactor.redact(diagnostic)
+        let existing = diagnostics[share.id]
+        let isNewCause = existing.map { !$0.hasSameCause(as: safeDiagnostic) } ?? true
+        diagnostics[share.id] = safeDiagnostic
+
+        var summary = connectionSummaries[share.id] ?? ShareConnectionSummary()
+        summary.lastDiagnostic = safeDiagnostic
+        if logLevel == .error || logLevel == .warning {
+            summary.lastFailureAt = safeDiagnostic.timestamp
+        }
+        connectionSummaries[share.id] = summary
+
+        if forceLog || isNewCause {
+            appendLog(
+                shareName: share.effectiveDisplayName,
+                protocolLabel: share.protocolType.shortBadge,
+                level: logLevel,
+                message: logMessage ?? safeDiagnostic.summary,
+                shareID: share.id,
+                category: .diagnostic,
+                diagnosticStage: safeDiagnostic.stage,
+                statusCode: safeDiagnostic.statusCode
+            )
+        }
+    }
+
+    func clearDiagnostic(for shareID: UUID) {
+        diagnostics.removeValue(forKey: shareID)
+    }
+
+    func recordConnectionSuccess(for share: ShareConfig, timestamp: Date = Date()) {
+        clearDiagnostic(for: share.id)
+        var summary = connectionSummaries[share.id] ?? ShareConnectionSummary()
+        summary.lastConnectedAt = timestamp
+        summary.lastDiagnostic = nil
+        connectionSummaries[share.id] = summary
+    }
+
     func appendLog(
         shareName: String,
         protocolLabel: String? = nil,
         level: LogEntry.Level,
-        message: String
+        message: String,
+        shareID: UUID? = nil,
+        category: LogCategory? = nil,
+        diagnosticStage: ConnectionFailureStage? = nil,
+        statusCode: Int32? = nil,
+        persistToHistory: Bool = true
     ) {
-        logStore.append(
+        let entry = logStore.append(
             shareName: shareName,
             protocolLabel: protocolLabel,
             level: level,
-            message: message
+            message: message,
+            shareID: shareID,
+            category: category,
+            diagnosticStage: diagnosticStage,
+            statusCode: statusCode
         )
+
+        if let shareID {
+            var summary = connectionSummaries[shareID] ?? ShareConnectionSummary()
+            switch category {
+            case .connection:
+                if level == .success {
+                    summary.lastConnectedAt = entry.timestamp
+                }
+            case .disconnect:
+                summary.lastDisconnectAt = entry.timestamp
+            case .diagnostic:
+                if level == .error || level == .warning {
+                    summary.lastFailureAt = entry.timestamp
+                }
+            case .configuration, .system, .network, .credentials, nil:
+                break
+            }
+            connectionSummaries[shareID] = summary
+        }
+
+        if persistToHistory {
+            eventHistoryStore.enqueue(entry)
+            persistedHistoryCount += 1
+        }
     }
 }

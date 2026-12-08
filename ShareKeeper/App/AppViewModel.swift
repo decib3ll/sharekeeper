@@ -10,7 +10,10 @@ final class AppViewModel {
     private(set) var statuses: [UUID: MountStatus] = [:]
     private(set) var connectedMountPoints: [UUID: [URL]] = [:]
     private(set) var retryStates: [UUID: ShareRetryState] = [:]
+    private(set) var diagnostics: [UUID: ConnectionDiagnostic] = [:]
+    private(set) var connectionSummaries: [UUID: ShareConnectionSummary] = [:]
     private(set) var logs: [LogEntry] = []
+    private(set) var persistedHistoryCount = 0
     private(set) var preferences = AppPreferences()
     private(set) var networkSummary = String(localized: "Checking network…")
     private(set) var isCheckingAll = false
@@ -46,6 +49,14 @@ final class AppViewModel {
 
     func retryState(for share: ShareConfig) -> ShareRetryState? {
         retryStates[share.id]
+    }
+
+    func diagnostic(for share: ShareConfig) -> ConnectionDiagnostic? {
+        diagnostics[share.id]
+    }
+
+    func connectionSummary(for share: ShareConfig) -> ShareConnectionSummary? {
+        connectionSummaries[share.id]
     }
 
     func mountPoints(for share: ShareConfig) -> [URL] {
@@ -91,8 +102,20 @@ final class AppViewModel {
                     self.retryStates = snapshot.retryStates
                     changed = true
                 }
+                if self.diagnostics != snapshot.diagnostics {
+                    self.diagnostics = snapshot.diagnostics
+                    changed = true
+                }
+                if self.connectionSummaries != snapshot.connectionSummaries {
+                    self.connectionSummaries = snapshot.connectionSummaries
+                    changed = true
+                }
                 if self.logs != snapshot.logs {
                     self.logs = snapshot.logs
+                    changed = true
+                }
+                if self.persistedHistoryCount != snapshot.persistedHistoryCount {
+                    self.persistedHistoryCount = snapshot.persistedHistoryCount
                     changed = true
                 }
                 if self.preferences != snapshot.preferences {
@@ -210,8 +233,41 @@ final class AppViewModel {
         await engine.requestNotificationAuthorization()
     }
 
-    func clearLogs() async {
-        await engine.clearLogs()
+    @discardableResult
+    func clearLogs(includeHistory: Bool = true) async -> Bool {
+        await engine.clearLogs(includeHistory: includeHistory)
+    }
+
+    func exportEventHistory(to url: URL) async throws -> Int {
+        try await engine.exportEventHistory(to: url)
+    }
+
+    func flushEventHistory() async {
+        await engine.flushEventHistory()
+    }
+
+    var currentSnapshot: MountEngineSnapshot {
+        MountEngineSnapshot(
+            shares: shares,
+            statuses: statuses,
+            connectedMountPoints: connectedMountPoints,
+            retryStates: retryStates,
+            diagnostics: diagnostics,
+            connectionSummaries: connectionSummaries,
+            logs: logs,
+            persistedHistoryCount: persistedHistoryCount,
+            preferences: preferences,
+            networkSummary: networkSummary,
+            isCheckingAll: isCheckingAll
+        )
+    }
+
+    func diagnosticReport(forShareID shareID: UUID? = nil) -> String {
+        DiagnosticReportBuilder.buildReport(
+            snapshot: currentSnapshot,
+            focusShareID: shareID,
+            retentionPolicy: engine.historyRetentionPolicy
+        )
     }
 
     // MARK: - Configuration Import & Export

@@ -33,12 +33,14 @@ extension MountStatus {
     }
 }
 
-/// Combined presentation for a share's mount status, pause state, and retry countdown.
+/// Combined presentation for a share's mount status, diagnostic stage, pause state, and retry countdown.
 struct ShareStatusPresentation {
     let symbolName: String
     let iconTint: NSColor
     let labelTint: NSColor
     let statusText: String
+    let compactDiagnosticBadge: String?
+    let diagnosticTooltip: String?
     let isRetryAction: Bool
 
     init(
@@ -46,6 +48,7 @@ struct ShareStatusPresentation {
         status: MountStatus,
         mountPoints: [URL],
         retryState: ShareRetryState?,
+        diagnostic: ConnectionDiagnostic? = nil,
         now: Date = Date()
     ) {
         let isFailureStatus: Bool = {
@@ -64,6 +67,8 @@ struct ShareStatusPresentation {
             self.symbolName = status.symbolName
             self.iconTint = status.tint
             self.labelTint = status.labelTint
+            self.compactDiagnosticBadge = nil
+            self.diagnosticTooltip = nil
             let baseText: String
             if mountPoints.count > 1 {
                 let names = mountPoints.map(\.lastPathComponent).joined(separator: ", ")
@@ -81,14 +86,25 @@ struct ShareStatusPresentation {
             self.symbolName = status.symbolName
             self.iconTint = status.tint
             self.labelTint = status.labelTint
+            self.compactDiagnosticBadge = nil
+            self.diagnosticTooltip = nil
             self.statusText = status.statusText
             return
+        }
+
+        if let diagnostic {
+            self.diagnosticTooltip = String(
+                localized: "\(diagnostic.stage.title): \(diagnostic.summary)\nNext step: \(diagnostic.nextStep)"
+            )
+        } else {
+            self.diagnosticTooltip = nil
         }
 
         if share.isAutoReconnectPaused {
             self.symbolName = "pause.circle.fill"
             self.iconTint = .secondaryLabelColor
             self.labelTint = .secondaryLabelColor
+            self.compactDiagnosticBadge = ConnectionFailureStage.paused.compactBadgeText
             switch status {
             case .notMounted:
                 self.statusText = String(localized: "Auto-reconnect paused")
@@ -105,35 +121,87 @@ struct ShareStatusPresentation {
                 self.symbolName = "exclamationmark.triangle.fill"
                 self.iconTint = .statusError
                 self.labelTint = .statusError
-                self.statusText = String(localized: "\(status.statusText) • Retry limit reached (\(retryState.attempt))")
+                self.compactDiagnosticBadge = ConnectionFailureStage.retryLimit.compactBadgeText
+                if let diagnostic, diagnostic.stage != .retryLimit, diagnostic.stage != .paused, diagnostic.stage != .unknown {
+                    self.statusText = String(localized: "\(diagnostic.stage.compactBadgeText) • Retry limit reached (\(retryState.attempt))")
+                } else {
+                    self.statusText = String(localized: "\(status.statusText) • Retry limit reached (\(retryState.attempt))")
+                }
                 return
             }
 
-            self.symbolName = status.symbolName
-            self.iconTint = status.tint
-            self.labelTint = status.labelTint
+            if let diagnostic, diagnostic.stage != .paused, diagnostic.stage != .retryLimit, diagnostic.stage != .unknown {
+                self.symbolName = diagnostic.stage.symbolName
+                self.iconTint = Self.iconTint(for: diagnostic.stage, fallback: status.tint)
+                self.labelTint = Self.labelTint(for: diagnostic.stage, fallback: status.labelTint)
+                self.compactDiagnosticBadge = diagnostic.stage.compactBadgeText
+            } else {
+                self.symbolName = status.symbolName
+                self.iconTint = status.tint
+                self.labelTint = status.labelTint
+                self.compactDiagnosticBadge = diagnostic?.stage.compactBadgeText
+            }
+
+            let prefixText: String
+            if let diagnostic, diagnostic.stage != .paused, diagnostic.stage != .retryLimit, diagnostic.stage != .unknown {
+                prefixText = diagnostic.stage.compactBadgeText
+            } else {
+                prefixText = status.statusText
+            }
 
             if let nextRetryDate = retryState.nextRetryDate {
                 let remaining = max(0, Int(ceil(nextRetryDate.timeIntervalSince(now))))
                 if remaining > 0 {
                     if let maxAttempts = share.retryPolicy.maxAttempts {
-                        self.statusText = String(localized: "\(status.statusText) • Retry \(retryState.attempt)/\(maxAttempts) in \(remaining)s")
+                        self.statusText = String(localized: "\(prefixText) • Retry \(retryState.attempt)/\(maxAttempts) in \(remaining)s")
                     } else {
-                        self.statusText = String(localized: "\(status.statusText) • Retrying in \(remaining)s")
+                        self.statusText = String(localized: "\(prefixText) • Retrying in \(remaining)s")
                     }
                 } else {
-                    self.statusText = String(localized: "\(status.statusText) • Retrying soon")
+                    self.statusText = String(localized: "\(prefixText) • Retrying soon")
                 }
                 return
             }
 
-            self.statusText = status.statusText
+            self.statusText = prefixText
+            return
+        }
+
+        if let diagnostic {
+            self.symbolName = diagnostic.stage.symbolName
+            self.iconTint = Self.iconTint(for: diagnostic.stage, fallback: status.tint)
+            self.labelTint = Self.labelTint(for: diagnostic.stage, fallback: status.labelTint)
+            self.compactDiagnosticBadge = diagnostic.stage.compactBadgeText
+            self.statusText = diagnostic.stage == .unknown ? status.statusText : diagnostic.stage.compactBadgeText
             return
         }
 
         self.symbolName = status.symbolName
         self.iconTint = status.tint
         self.labelTint = status.labelTint
+        self.compactDiagnosticBadge = nil
         self.statusText = status.statusText
+    }
+
+    private static func iconTint(for stage: ConnectionFailureStage, fallback: NSColor) -> NSColor {
+        switch stage {
+        case .paused:
+            return .secondaryLabelColor
+        case .wifiFilter, .dnsResolution, .localNetwork, .hostReachability, .mountConflict:
+            return .statusWarning
+        case .configuration, .authentication, .authorization, .sharePath, .protocolSupport, .retryLimit, .unknown:
+            return .statusError
+        }
+    }
+
+    private static func labelTint(for stage: ConnectionFailureStage, fallback: NSColor) -> NSColor {
+        switch stage {
+        case .paused:
+            return .secondaryLabelColor
+        case .wifiFilter, .dnsResolution, .localNetwork, .hostReachability, .mountConflict:
+            return .statusWarning
+        case .configuration, .authentication, .authorization, .sharePath, .protocolSupport, .retryLimit, .unknown:
+            return .statusError
+        }
     }
 }

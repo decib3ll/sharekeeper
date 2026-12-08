@@ -1,6 +1,8 @@
 import AppKit
+import UniformTypeIdentifiers
 
-/// Displays the last 50 timestamped mount/disconnect diagnostic events with Copy and Clear actions.
+/// Displays the bounded 50-entry recent event buffer alongside current status summary,
+/// secret-safe diagnostic report copy, full event history export, and confirmed clear.
 @MainActor
 final class LogsViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private static let timeFormatter: DateFormatter = {
@@ -9,15 +11,51 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
         return formatter
     }()
 
+    private static let exportFilenameDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
     private static let rowIdentifier = NSUserInterfaceItemIdentifier("LogEntryRow")
 
     private let viewModel: AppViewModel
     private var observerID: UUID?
-    private var copyResetTask: Task<Void, Never>?
-    private var lastRenderedLogIDs: [UUID]?
+    private var reportCopyResetTask: Task<Void, Never>?
+    private var logsCopyResetTask: Task<Void, Never>?
+    private var exportTask: Task<Void, Never>?
+    private var clearTask: Task<Void, Never>?
 
-    private let copyButton = NSButton(title: String(localized: "Copy Logs"), target: nil, action: nil)
+    private var lastRenderedLogIDs: [UUID]?
+    private var lastRenderedSummaryText: String?
+    private var lastRenderedPersistedCount: Int?
+    private var isExporting = false
+    private var bannerState: (message: String, isSuccess: Bool)?
+
+    private let titleLabel = AppKitUI.makeLabel(
+        String(localized: "Recent Events (Last 50)"),
+        font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
+        singleLine: true
+    )
+    private let summaryLabel = AppKitUI.makeLabel(
+        "",
+        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        color: .secondaryLabelColor
+    )
+
+    private let copyReportButton = NSButton(title: String(localized: "Copy Diagnostic Report"), target: nil, action: nil)
+    private let exportHistoryButton = NSButton(title: String(localized: "Export Event History…"), target: nil, action: nil)
+    private let copyLogsButton = NSButton(title: String(localized: "Copy Logs"), target: nil, action: nil)
     private let clearButton = NSButton(title: String(localized: "Clear"), target: nil, action: nil)
+
+    private let bannerDivider = AppKitUI.makeSeparator()
+    private let bannerContainer = NSView()
+    private let bannerIcon = NSImageView()
+    private let bannerLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize))
+    private let bannerDismissButton = NSButton(title: String(localized: "Dismiss"), target: nil, action: nil)
+
     private let scrollView = NSScrollView()
     private let tableView = NSTableView()
     private let emptyStateView = NSView()
@@ -33,7 +71,10 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     deinit {
-        copyResetTask?.cancel()
+        reportCopyResetTask?.cancel()
+        logsCopyResetTask?.cancel()
+        exportTask?.cancel()
+        clearTask?.cancel()
         if let observerID {
             let vm = viewModel
             Task { @MainActor in
@@ -46,6 +87,7 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
         let root = NSView()
 
         let header = makeHeader()
+        setupBanner()
         let divider = AppKitUI.makeSeparator()
         let contentArea = NSView()
         contentArea.translatesAutoresizingMaskIntoConstraints = false
@@ -68,23 +110,25 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
             emptyStateView.bottomAnchor.constraint(equalTo: contentArea.bottomAnchor)
         ])
 
-        root.addSubview(header)
-        root.addSubview(divider)
-        root.addSubview(contentArea)
+        let mainStack = NSStackView(views: [header, bannerDivider, bannerContainer, divider, contentArea])
+        mainStack.orientation = .vertical
+        mainStack.alignment = .leading
+        mainStack.spacing = 0
+        mainStack.detachesHiddenViews = true
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
 
+        root.addSubview(mainStack)
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: root.topAnchor),
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            mainStack.topAnchor.constraint(equalTo: root.topAnchor),
+            mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            mainStack.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
-            divider.topAnchor.constraint(equalTo: header.bottomAnchor),
-            divider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-
-            contentArea.topAnchor.constraint(equalTo: divider.bottomAnchor),
-            contentArea.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            contentArea.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            contentArea.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+            header.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            bannerDivider.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            bannerContainer.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            divider.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            contentArea.widthAnchor.constraint(equalTo: mainStack.widthAnchor)
         ])
 
         self.view = root
@@ -92,7 +136,7 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        render()
+        render(force: true)
         observerID = viewModel.addObserver { [weak self] in
             self?.render()
         }
@@ -107,40 +151,110 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
         let header = NSView()
         header.translatesAutoresizingMaskIntoConstraints = false
 
-        let titleLabel = AppKitUI.makeLabel(
-            String(localized: "Recent Mount & Disconnect Events (Last 50)"),
-            font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
-            singleLine: true
-        )
+        copyReportButton.bezelStyle = .rounded
+        copyReportButton.controlSize = .small
+        copyReportButton.target = self
+        copyReportButton.action = #selector(copyDiagnosticReportClicked)
+        copyReportButton.setAccessibilityLabel(String(localized: "Copy secret-safe diagnostic report"))
+        copyReportButton.translatesAutoresizingMaskIntoConstraints = false
 
-        copyButton.bezelStyle = .rounded
-        copyButton.target = self
-        copyButton.action = #selector(copyClicked)
-        copyButton.translatesAutoresizingMaskIntoConstraints = false
+        exportHistoryButton.bezelStyle = .rounded
+        exportHistoryButton.controlSize = .small
+        exportHistoryButton.target = self
+        exportHistoryButton.action = #selector(exportHistoryClicked)
+        exportHistoryButton.setAccessibilityLabel(String(localized: "Export retained event history as JSON"))
+        exportHistoryButton.translatesAutoresizingMaskIntoConstraints = false
+
+        copyLogsButton.bezelStyle = .rounded
+        copyLogsButton.controlSize = .small
+        copyLogsButton.target = self
+        copyLogsButton.action = #selector(copyLogsClicked)
+        copyLogsButton.setAccessibilityLabel(String(localized: "Copy recent log lines"))
+        copyLogsButton.translatesAutoresizingMaskIntoConstraints = false
 
         clearButton.bezelStyle = .rounded
+        clearButton.controlSize = .small
         clearButton.target = self
         clearButton.action = #selector(clearClicked)
+        clearButton.setAccessibilityLabel(String(localized: "Clear visible and persisted event history"))
         clearButton.translatesAutoresizingMaskIntoConstraints = false
 
-        header.addSubview(titleLabel)
-        header.addSubview(copyButton)
-        header.addSubview(clearButton)
+        let topRow = NSView()
+        topRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let buttonsStack = NSStackView(views: [copyReportButton, exportHistoryButton, copyLogsButton, clearButton])
+        buttonsStack.orientation = .horizontal
+        buttonsStack.alignment = .centerY
+        buttonsStack.spacing = 6
+        buttonsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        topRow.addSubview(titleLabel)
+        topRow.addSubview(buttonsStack)
 
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
-            titleLabel.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: copyButton.leadingAnchor, constant: -12),
+            titleLabel.leadingAnchor.constraint(equalTo: topRow.leadingAnchor),
+            titleLabel.centerYAnchor.constraint(equalTo: buttonsStack.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: buttonsStack.leadingAnchor, constant: -12),
 
-            copyButton.trailingAnchor.constraint(equalTo: clearButton.leadingAnchor, constant: -8),
-            copyButton.topAnchor.constraint(equalTo: header.topAnchor, constant: 10),
-            copyButton.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -10),
+            buttonsStack.trailingAnchor.constraint(equalTo: topRow.trailingAnchor),
+            buttonsStack.topAnchor.constraint(equalTo: topRow.topAnchor),
+            buttonsStack.bottomAnchor.constraint(equalTo: topRow.bottomAnchor)
+        ])
 
-            clearButton.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16),
-            clearButton.centerYAnchor.constraint(equalTo: copyButton.centerYAnchor)
+        summaryLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [topRow, summaryLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        header.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: header.topAnchor, constant: 10),
+            stack.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -10),
+            stack.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
+            stack.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16),
+            topRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            summaryLabel.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
 
         return header
+    }
+
+    private func setupBanner() {
+        bannerDivider.isHidden = true
+        bannerContainer.isHidden = true
+        bannerContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        bannerIcon.translatesAutoresizingMaskIntoConstraints = false
+        bannerIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+        bannerDismissButton.bezelStyle = .rounded
+        bannerDismissButton.controlSize = .small
+        bannerDismissButton.target = self
+        bannerDismissButton.action = #selector(dismissBannerClicked)
+        bannerDismissButton.translatesAutoresizingMaskIntoConstraints = false
+        bannerDismissButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        bannerContainer.addSubview(bannerIcon)
+        bannerContainer.addSubview(bannerLabel)
+        bannerContainer.addSubview(bannerDismissButton)
+
+        NSLayoutConstraint.activate([
+            bannerIcon.leadingAnchor.constraint(equalTo: bannerContainer.leadingAnchor, constant: 16),
+            bannerIcon.centerYAnchor.constraint(equalTo: bannerContainer.centerYAnchor),
+            bannerIcon.widthAnchor.constraint(equalToConstant: 14),
+            bannerIcon.heightAnchor.constraint(equalToConstant: 14),
+
+            bannerLabel.leadingAnchor.constraint(equalTo: bannerIcon.trailingAnchor, constant: 6),
+            bannerLabel.topAnchor.constraint(equalTo: bannerContainer.topAnchor, constant: 8),
+            bannerLabel.bottomAnchor.constraint(equalTo: bannerContainer.bottomAnchor, constant: -8),
+            bannerLabel.trailingAnchor.constraint(lessThanOrEqualTo: bannerDismissButton.leadingAnchor, constant: -10),
+
+            bannerDismissButton.trailingAnchor.constraint(equalTo: bannerContainer.trailingAnchor, constant: -16),
+            bannerDismissButton.centerYAnchor.constraint(equalTo: bannerContainer.centerYAnchor)
+        ])
     }
 
     private func setupTableView() {
@@ -190,37 +304,193 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
         ])
     }
 
-    private func render() {
-        let logIDs = viewModel.logs.map(\.id)
-        guard logIDs != lastRenderedLogIDs else { return }
-        lastRenderedLogIDs = logIDs
+    private func makeCurrentSummaryText() -> String {
+        let totalShares = viewModel.shares.count
+        let connectedCount = viewModel.shares.filter { viewModel.status(for: $0).isConnected }.count
+        let activeDiagnostics = viewModel.diagnostics.values.filter { $0.stage != .paused }
+        let inMemoryCount = viewModel.logs.count
+        let persistedCount = viewModel.persistedHistoryCount
 
-        let isEmpty = logIDs.isEmpty
-        copyButton.isEnabled = !isEmpty
-        clearButton.isEnabled = !isEmpty
-        emptyStateView.isHidden = !isEmpty
-        scrollView.isHidden = isEmpty
-        tableView.reloadData()
+        var segments: [String] = [
+            viewModel.networkSummary,
+            String(localized: "\(connectedCount)/\(totalShares) connected")
+        ]
+        if !activeDiagnostics.isEmpty {
+            segments.append(String(localized: "\(activeDiagnostics.count) diagnostic issue(s)"))
+        }
+        segments.append(String(localized: "In-memory: \(inMemoryCount)/50"))
+        segments.append(String(localized: "Persisted: \(persistedCount)"))
+        return segments.joined(separator: "  •  ")
     }
 
-    @objc private func copyClicked() {
+    private func render(force: Bool = false) {
+        let logIDs = viewModel.logs.map(\.id)
+        let summaryText = makeCurrentSummaryText()
+        let persistedCount = viewModel.persistedHistoryCount
+
+        summaryLabel.stringValue = summaryText
+
+        let hasAnyLogs = !logIDs.isEmpty
+        let hasAnyHistory = hasAnyLogs || persistedCount > 0
+        copyReportButton.isEnabled = true
+        exportHistoryButton.isEnabled = !isExporting && hasAnyHistory
+        copyLogsButton.isEnabled = hasAnyLogs
+        clearButton.isEnabled = !isExporting && hasAnyHistory
+
+        updateBannerUI()
+
+        guard force
+            || logIDs != lastRenderedLogIDs
+            || summaryText != lastRenderedSummaryText
+            || persistedCount != lastRenderedPersistedCount else {
+            return
+        }
+
+        lastRenderedSummaryText = summaryText
+        lastRenderedPersistedCount = persistedCount
+
+        if logIDs != lastRenderedLogIDs {
+            lastRenderedLogIDs = logIDs
+            let isEmpty = logIDs.isEmpty
+            emptyStateView.isHidden = !isEmpty
+            scrollView.isHidden = isEmpty
+            tableView.reloadData()
+        }
+    }
+
+    private func updateBannerUI() {
+        if let bannerState {
+            bannerDivider.isHidden = false
+            bannerContainer.isHidden = false
+            bannerIcon.image = AppKitUI.makeSymbolImage(
+                named: bannerState.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
+                pointSize: 12
+            )
+            bannerIcon.contentTintColor = bannerState.isSuccess ? .statusSuccess : .statusError
+            bannerLabel.stringValue = bannerState.message
+            bannerLabel.textColor = bannerState.isSuccess ? .statusSuccess : .statusError
+            bannerContainer.setAccessibilityLabel(bannerState.message)
+        } else {
+            bannerDivider.isHidden = true
+            bannerContainer.isHidden = true
+        }
+    }
+
+    @objc private func copyDiagnosticReportClicked() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(viewModel.diagnosticReport(), forType: .string)
+        copyReportButton.title = String(localized: "Copied")
+
+        reportCopyResetTask?.cancel()
+        reportCopyResetTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled, let self else { return }
+            self.copyReportButton.title = String(localized: "Copy Diagnostic Report")
+        }
+    }
+
+    @objc private func exportHistoryClicked() {
+        guard !isExporting else { return }
+        let panel = NSSavePanel()
+        panel.title = String(localized: "Export Event History")
+        panel.prompt = String(localized: "Export")
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.allowedContentTypes = [.json]
+        let dateStamp = Self.exportFilenameDateFormatter.string(from: Date())
+        panel.nameFieldStringValue = "ShareKeeper-Event-History-\(dateStamp).json"
+
+        let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .OK, let url = panel.url, let self else { return }
+            self.performExport(to: url)
+        }
+
+        if let window = view.window {
+            panel.beginSheetModal(for: window, completionHandler: completion)
+        } else {
+            completion(panel.runModal())
+        }
+    }
+
+    private func performExport(to url: URL) {
+        isExporting = true
+        render()
+
+        exportTask?.cancel()
+        exportTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let count = try await self.viewModel.exportEventHistory(to: url)
+                let isCancelled = Task.isCancelled
+                self.isExporting = false
+                guard !isCancelled else { return }
+                self.bannerState = (
+                    String(localized: "Exported \(count) event(s) to \(url.lastPathComponent)."),
+                    true
+                )
+                self.render(force: true)
+            } catch {
+                let isCancelled = Task.isCancelled
+                self.isExporting = false
+                guard !isCancelled else { return }
+                self.bannerState = (
+                    String(localized: "Could not export event history: \(error.localizedDescription)"),
+                    false
+                )
+                self.render(force: true)
+            }
+        }
+    }
+
+    @objc private func copyLogsClicked() {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(viewModel.formattedLogsText(), forType: .string)
-        copyButton.title = String(localized: "Copied")
+        copyLogsButton.title = String(localized: "Copied")
 
-        copyResetTask?.cancel()
-        copyResetTask = Task { [weak self] in
+        logsCopyResetTask?.cancel()
+        logsCopyResetTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             guard !Task.isCancelled, let self else { return }
-            self.copyButton.title = String(localized: "Copy Logs")
+            self.copyLogsButton.title = String(localized: "Copy Logs")
         }
     }
 
     @objc private func clearClicked() {
-        Task {
-            await viewModel.clearLogs()
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Clear Event History?")
+        alert.informativeText = String(
+            localized: "This removes both the recent visible events and the persisted on-disk event history. Your configured shares, preferences, and saved Keychain passwords will not be changed."
+        )
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: String(localized: "Clear History"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard response == .alertFirstButtonReturn, let self else { return }
+            self.clearTask?.cancel()
+            self.clearTask = Task { [weak self] in
+                guard let self else { return }
+                let cleared = await self.viewModel.clearLogs(includeHistory: true)
+                guard !Task.isCancelled else { return }
+                self.bannerState = cleared
+                    ? (String(localized: "Cleared recent logs and persisted event history."), true)
+                    : (String(localized: "Recent logs were cleared, but persisted history could not be removed."), false)
+                self.render(force: true)
+            }
         }
+
+        if let window = view.window {
+            alert.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            handleResponse(alert.runModal())
+        }
+    }
+
+    @objc private func dismissBannerClicked() {
+        bannerState = nil
+        updateBannerUI()
     }
 
     // MARK: - NSTableViewDataSource / Delegate
@@ -319,6 +589,16 @@ private final class LogRowCellView: NSTableCellView {
 
         shareNameLabel.stringValue = entry.shareName
         messageLabel.stringValue = entry.message
+
+        if let stage = entry.diagnosticStage {
+            if let code = entry.statusCode {
+                toolTip = "\(stage.title) (code \(code)): \(stage.defaultNextStep)"
+            } else {
+                toolTip = "\(stage.title): \(stage.defaultNextStep)"
+            }
+        } else {
+            toolTip = nil
+        }
     }
 
     private func levelColor(_ level: LogEntry.Level) -> NSColor {

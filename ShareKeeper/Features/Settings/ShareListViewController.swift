@@ -443,6 +443,7 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
         case let .configuredShare(share):
             let status = viewModel.status(for: share)
             let retryState = viewModel.retryState(for: share)
+            let diagnostic = viewModel.diagnostic(for: share)
             let id = NSUserInterfaceItemIdentifier("ShareSidebarCell")
             let cell: ShareSidebarCellView
             if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? ShareSidebarCellView {
@@ -451,7 +452,7 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
                 cell = ShareSidebarCellView()
                 cell.identifier = id
             }
-            cell.configure(share: share, status: status, retryState: retryState)
+            cell.configure(share: share, status: status, retryState: retryState, diagnostic: diagnostic)
             return cell
 
         case let .adoptCandidate(candidate):
@@ -822,6 +823,7 @@ private final class ShareSidebarCellView: NSTableCellView {
         singleLine: true
     )
     private var statusTint: NSColor = .secondaryLabelColor
+    private var defaultSummaryColor: NSColor = .secondaryLabelColor
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -874,12 +876,18 @@ private final class ShareSidebarCellView: NSTableCellView {
         ])
     }
 
-    func configure(share: ShareConfig, status: MountStatus, retryState: ShareRetryState?) {
+    func configure(
+        share: ShareConfig,
+        status: MountStatus,
+        retryState: ShareRetryState?,
+        diagnostic: ConnectionDiagnostic?
+    ) {
         let presentation = ShareStatusPresentation(
             share: share,
             status: status,
             mountPoints: [],
-            retryState: retryState
+            retryState: retryState,
+            diagnostic: diagnostic
         )
         statusTint = presentation.iconTint
         iconView.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: 11)
@@ -887,17 +895,25 @@ private final class ShareSidebarCellView: NSTableCellView {
         badgeView.configure(protocolType: share.protocolType)
         if share.isAutoReconnectPaused {
             summaryLabel.stringValue = String(localized: "\(share.destinationSummary) • Paused")
+            defaultSummaryColor = .secondaryLabelColor
         } else if retryState?.isExhausted == true {
             summaryLabel.stringValue = String(localized: "\(share.destinationSummary) • Retry limit")
+            defaultSummaryColor = .statusError
+        } else if !status.isConnected, !status.isConnecting, let badgeText = presentation.compactDiagnosticBadge {
+            summaryLabel.stringValue = "\(share.destinationSummary) • \(badgeText)"
+            defaultSummaryColor = presentation.labelTint
         } else {
             summaryLabel.stringValue = share.destinationSummary
+            defaultSummaryColor = .secondaryLabelColor
         }
+        toolTip = presentation.diagnosticTooltip ?? "\(share.effectiveDisplayName) — \(presentation.statusText)"
         updateSelectionAppearance()
     }
 
     private func updateSelectionAppearance() {
         let isEmphasized = backgroundStyle == .emphasized
         iconView.contentTintColor = isEmphasized ? .alternateSelectedControlTextColor : statusTint
+        summaryLabel.textColor = isEmphasized ? .alternateSelectedControlTextColor : defaultSummaryColor
         badgeView.isEmphasized = isEmphasized
     }
 }

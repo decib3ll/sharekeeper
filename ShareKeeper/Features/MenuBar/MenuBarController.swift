@@ -435,11 +435,13 @@ private final class MenuBarPopoverViewController: NSViewController {
             let status = viewModel.status(for: share)
             let mountPoints = viewModel.mountPoints(for: share)
             let retryState = viewModel.retryState(for: share)
+            let diagnostic = viewModel.diagnostic(for: share)
             let row = MenuBarShareRowView(
                 share: share,
                 status: status,
                 mountPoints: mountPoints,
                 retryState: retryState,
+                diagnostic: diagnostic,
                 onPrimaryAction: { [weak self] in
                     guard let self else { return }
                     if status.isConnected {
@@ -543,6 +545,7 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
     private let status: MountStatus
     private let mountPoints: [URL]
     private let retryState: ShareRetryState?
+    private let diagnostic: ConnectionDiagnostic?
     private let onPrimaryAction: () -> Void
     private let onToggleMountAction: () -> Void
     private let onTogglePauseAction: () -> Void
@@ -560,6 +563,7 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         status: MountStatus,
         mountPoints: [URL],
         retryState: ShareRetryState?,
+        diagnostic: ConnectionDiagnostic?,
         onPrimaryAction: @escaping () -> Void,
         onToggleMountAction: @escaping () -> Void,
         onTogglePauseAction: @escaping () -> Void,
@@ -569,6 +573,7 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         self.status = status
         self.mountPoints = mountPoints
         self.retryState = retryState
+        self.diagnostic = diagnostic
         self.onPrimaryAction = onPrimaryAction
         self.onToggleMountAction = onToggleMountAction
         self.onTogglePauseAction = onTogglePauseAction
@@ -588,7 +593,8 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
             share: share,
             status: status,
             mountPoints: mountPoints,
-            retryState: retryState
+            retryState: retryState,
+            diagnostic: diagnostic
         )
 
         let indicatorContainer = NSView()
@@ -738,6 +744,7 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
             status: status,
             mountPoints: mountPoints,
             retryState: retryState,
+            diagnostic: diagnostic,
             now: now
         )
         statusLabel.stringValue = presentation.statusText
@@ -804,18 +811,21 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         status: MountStatus,
         presentation: ShareStatusPresentation
     ) -> String {
-        var base: String
+        var parts: [String] = []
+        if let diagnosticTooltip = presentation.diagnosticTooltip, !status.isConnected {
+            parts.append(diagnosticTooltip)
+        }
         if status.isConnected {
-            base = String(localized: "Open in Finder")
+            parts.append(String(localized: "Open in Finder"))
         } else if presentation.isRetryAction {
-            base = String(localized: "Click to retry immediately")
+            parts.append(String(localized: "Click to retry immediately"))
         } else {
-            base = String(localized: "Click to connect")
+            parts.append(String(localized: "Click to connect"))
         }
         if let readOnlyNote = share.protocolType.readOnlyNote {
-            base += " — \(readOnlyNote)"
+            parts.append(readOnlyNote)
         }
-        return base
+        return parts.joined(separator: "\n")
     }
 
     @objc private func primaryClicked() {

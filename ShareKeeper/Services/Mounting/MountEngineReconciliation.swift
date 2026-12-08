@@ -2,6 +2,12 @@ import AppKit
 import Foundation
 
 extension MountEngine {
+    private static let retryTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+
     // MARK: - Reconciliation
 
     func reconcileAndMount(forceRetry: Bool, userInitiated: Bool = false) async {
@@ -77,7 +83,9 @@ extension MountEngine {
                         shareName: share.effectiveDisplayName,
                         protocolLabel: share.protocolType.shortBadge,
                         level: .warning,
-                        message: String(localized: "Stale mount at \(mounted.url.path) failed responsiveness check; forcing unmount.")
+                        message: String(localized: "Stale mount at \(mounted.url.path) failed responsiveness check; forcing unmount."),
+                        shareID: share.id,
+                        category: .disconnect
                     )
                     _ = await mounter.unmountVolume(at: mounted.url, forceOnFailure: true)
                     existingPerPath.removeValue(forKey: key)
@@ -119,6 +127,7 @@ extension MountEngine {
 
             let wasAlreadyConnected = statuses[share.id]?.isConnected ?? false
             statuses[share.id] = .connected(mountPoint: primaryURL)
+            recordConnectionSuccess(for: share)
             await resetBackoff(for: share.id)
 
             if !wasAlreadyConnected {
@@ -128,7 +137,9 @@ extension MountEngine {
                     shareName: share.effectiveDisplayName,
                     protocolLabel: share.protocolType.shortBadge,
                     level: .success,
-                    message: String(localized: "Mounted at \(mountedSummary).")
+                    message: String(localized: "Mounted at \(mountedSummary)."),
+                    shareID: share.id,
+                    category: .connection
                 )
                 if sharesPendingRecoveryAlert.remove(share.id) != nil {
                     await notificationManager.notify(
@@ -154,22 +165,53 @@ extension MountEngine {
                     statuses[share.id] = .notMounted
                 }
             }
+            if diagnostics[share.id]?.stage != .paused {
+                let reasonText: String? = {
+                    switch statuses[share.id] {
+                    case .connected, .notMounted, .none:
+                        return nil
+                    case let .disconnected(lastError):
+                        return lastError
+                    default:
+                        return statuses[share.id]?.statusText
+                    }
+                }()
+                diagnostics[share.id] = DiagnosticClassifier.pausedDiagnostic(
+                    for: currentShare,
+                    underlyingReason: reasonText
+                )
+            }
             return
         }
 
+        // Pre-mount stage 1: Configuration validation
         var missingTargets: [(path: String, url: URL)] = []
-        for path in missingPaths {
-            guard let mountURL = share.mountURL(forSharePath: path) else {
-                statuses[share.id] = .error(String(localized: "Invalid configuration"))
-                return
+        let hasInvalidHostSyntax = share.normalizedHost.isEmpty || ShareProtocol.hasInvalidInlinePort(in: share.host)
+        if !hasInvalidHostSyntax {
+            for path in missingPaths {
+                if let mountURL = share.mountURL(forSharePath: path) {
+                    missingTargets.append((path: path, url: mountURL))
+                }
             }
-            missingTargets.append((path: path, url: mountURL))
+        }
+        guard !hasInvalidHostSyntax, missingTargets.count == missingPaths.count else {
+            statuses[share.id] = .error(String(localized: "Invalid configuration"))
+            let diagnostic = DiagnosticClassifier.classifyConfigurationFailure(for: share)
+            recordDiagnostic(diagnostic, for: share, logLevel: .error)
+            return
         }
 
+        // Pre-mount stage 2: Wi-Fi SSID filter
         if let requiredSSID = share.trimmedWiFiSSID {
             let currentSSID = networkMonitor.currentWiFiSSID()
             if currentSSID != requiredSSID {
                 statuses[share.id] = .waitingForWiFi(requiredSSID: requiredSSID)
+                let diagnostic = DiagnosticClassifier.classifyWiFiFilterMismatch(
+                    for: share,
+                    requiredSSID: requiredSSID,
+                    currentSSID: currentSSID
+                )
+                recordDiagnostic(diagnostic, for: share, logLevel: .info)
                 return
             }
         }
@@ -181,6 +223,38 @@ extension MountEngine {
         statuses[share.id] = .connecting
         publishSnapshot()
 
+        // Pre-mount stage 3: DNS resolution (skipped automatically for IP literals)
+        let dnsOutcome = await networkMonitor.resolveHost(share.normalizedHost, timeoutSeconds: 2.0)
+        guard let refreshedAfterDNS = shares.first(where: { $0.id == share.id }),
+              !manuallyUnmountedShareIDs.contains(share.id),
+              !(refreshedAfterDNS.isAutoReconnectPaused && !userInitiated) else {
+            return
+        }
+        guard dnsOutcome.isResolved else {
+            let diagnostic = DiagnosticClassifier.classifyDNSFailure(dnsOutcome, for: share)
+            await scheduleFailureBackoff(
+                for: share,
+                status: .unreachable,
+                reason: diagnostic.summary,
+                diagnostic: diagnostic
+            )
+            return
+        }
+
+        // Pre-mount stage 4: Local network interface availability
+        if let pathSnapshot = await networkMonitor.currentPathSnapshot() ?? lastNetworkSnapshot,
+           !pathSnapshot.isSatisfied {
+            let diagnostic = DiagnosticClassifier.classifyLocalNetworkOffline(for: share)
+            await scheduleFailureBackoff(
+                for: share,
+                status: .unreachable,
+                reason: diagnostic.summary,
+                diagnostic: diagnostic
+            )
+            return
+        }
+
+        // Pre-mount stage 5: TCP reachability probe
         let reachable = await networkMonitor.isTCPReachable(
             host: share.normalizedHost,
             port: share.effectivePort,
@@ -193,10 +267,12 @@ extension MountEngine {
         }
 
         guard reachable else {
+            let diagnostic = DiagnosticClassifier.classifyHostUnreachable(for: share)
             await scheduleFailureBackoff(
                 for: share,
                 status: .unreachable,
-                reason: String(localized: "Server \(share.normalizedHost):\(share.effectivePort) unreachable.")
+                reason: diagnostic.summary,
+                diagnostic: diagnostic
             )
             return
         }
@@ -215,13 +291,16 @@ extension MountEngine {
                     shareName: share.effectiveDisplayName,
                     protocolLabel: share.protocolType.shortBadge,
                     level: .error,
-                    message: String(localized: "Keychain read failed: \(error.localizedDescription)")
+                    message: String(localized: "Keychain read failed: \(error.localizedDescription)"),
+                    shareID: share.id,
+                    category: .credentials
                 )
                 password = nil
             }
         }
 
         var firstFailureReason: String?
+        var firstFailureDiagnostic: ConnectionDiagnostic?
 
         for target in missingTargets {
             let outcome = await mounter.mountShare(
@@ -269,23 +348,33 @@ extension MountEngine {
                     shareName: share.effectiveDisplayName,
                     protocolLabel: share.protocolType.shortBadge,
                     level: .success,
-                    message: String(localized: "Mounted successfully at \(resolvedURL.path).")
+                    message: String(localized: "Mounted successfully at \(resolvedURL.path)."),
+                    shareID: share.id,
+                    category: .connection
                 )
             } else {
                 let errorText = mounter.formatMountError(outcome.status, isGuest: share.isGuestOrAnonymous)
                 let failureMessage = (targetPaths.count > 1 && !target.path.isEmpty)
                     ? "\(target.path): \(errorText)"
                     : errorText
+                let classified = DiagnosticClassifier.classifyNetFSFailure(
+                    status: outcome.status,
+                    isGuest: share.isGuestOrAnonymous,
+                    formattedMessage: errorText,
+                    share: share,
+                    targetPath: target.path
+                )
                 if firstFailureReason == nil {
                     firstFailureReason = failureMessage
+                    firstFailureDiagnostic = classified
                 }
-                if isAuthenticationFailure(outcome.status) {
+                if classified.stage == .authentication || classified.stage == .authorization {
                     break
                 }
             }
         }
 
-        if let firstFailureReason {
+        if let firstFailureReason, let firstFailureDiagnostic {
             if healthyMountPoints.isEmpty {
                 trackedMountPoints.removeValue(forKey: share.id)
             } else {
@@ -294,7 +383,8 @@ extension MountEngine {
             await scheduleFailureBackoff(
                 for: share,
                 status: .error(firstFailureReason),
-                reason: firstFailureReason
+                reason: firstFailureReason,
+                diagnostic: firstFailureDiagnostic
             )
             return
         }
@@ -304,6 +394,7 @@ extension MountEngine {
             previouslyConnectedShareIDs.insert(share.id)
             trackedMountPoints[share.id] = healthyMountPoints
             statuses[share.id] = .connected(mountPoint: primaryURL)
+            recordConnectionSuccess(for: share)
             await resetBackoff(for: share.id)
             if sharesPendingRecoveryAlert.remove(share.id) != nil {
                 await notificationManager.notify(
@@ -314,31 +405,28 @@ extension MountEngine {
         }
     }
 
-    private func isAuthenticationFailure(_ status: Int32) -> Bool {
-        switch status {
-        case EACCES, EPERM, EAUTH, -6600, -6004, -6005, -5999, Int32(errSecAuthFailed):
-            return true
-        default:
-            return false
-        }
-    }
-
     // MARK: - Backoff
 
     func scheduleFailureBackoff(
         for share: ShareConfig,
         status: MountStatus,
-        reason: String
+        reason: String,
+        diagnostic: ConnectionDiagnostic
     ) async {
         let currentShare = shares.first(where: { $0.id == share.id }) ?? share
 
         if currentShare.isAutoReconnectPaused {
             statuses[currentShare.id] = status
-            appendLog(
-                shareName: currentShare.effectiveDisplayName,
-                protocolLabel: currentShare.protocolType.shortBadge,
-                level: .error,
-                message: String(localized: "\(reason) Automatic reconnect is paused.")
+            let pausedDiagnostic = DiagnosticClassifier.pausedDiagnostic(
+                for: currentShare,
+                underlyingReason: reason,
+                statusCode: diagnostic.statusCode
+            )
+            recordDiagnostic(
+                pausedDiagnostic,
+                for: currentShare,
+                logLevel: .error,
+                logMessage: String(localized: "\(reason) Automatic reconnect is paused.")
             )
             return
         }
@@ -365,24 +453,52 @@ extension MountEngine {
             let limitMessage = limit == 1
                 ? String(localized: "\(reason) Automatic retry limit reached (1 retry).")
                 : String(localized: "\(reason) Automatic retry limit reached (\(limit) retries).")
-            appendLog(
-                shareName: currentShare.effectiveDisplayName,
-                protocolLabel: currentShare.protocolType.shortBadge,
-                level: .error,
-                message: limitMessage
+            let limitDiagnostic = DiagnosticClassifier.retryLimitDiagnostic(
+                for: currentShare,
+                attemptCount: limit,
+                underlying: diagnostic
+            )
+            recordDiagnostic(
+                limitDiagnostic,
+                for: currentShare,
+                logLevel: .error,
+                logMessage: limitMessage
             )
         } else if let delay = record.delay {
+            let retryTimeText = record.nextRetryDate.map { Self.retryTimeFormatter.string(from: $0) } ?? ""
             let logMessage: String
             if let maxAttempts = currentShare.retryPolicy.maxAttempts {
-                logMessage = String(localized: "\(reason) Retrying in \(Int(delay))s (attempt \(record.attempt) of \(maxAttempts)).")
+                logMessage = String(
+                    localized: "\(reason) Retrying in \(Int(delay))s (attempt \(record.attempt) of \(maxAttempts), next retry at \(retryTimeText))."
+                )
             } else {
-                logMessage = String(localized: "\(reason) Retrying in \(Int(delay))s (attempt \(record.attempt)).")
+                logMessage = String(
+                    localized: "\(reason) Retrying in \(Int(delay))s (attempt \(record.attempt), next retry at \(retryTimeText))."
+                )
             }
-            appendLog(
-                shareName: currentShare.effectiveDisplayName,
-                protocolLabel: currentShare.protocolType.shortBadge,
-                level: .error,
-                message: logMessage
+
+            let scheduledNextStep: String
+            if retryTimeText.isEmpty {
+                scheduledNextStep = diagnostic.nextStep
+            } else {
+                scheduledNextStep = diagnostic.nextStep
+                    + " "
+                    + String(localized: "(Retry \(record.attempt) in \(Int(delay))s at \(retryTimeText).)")
+            }
+            let scheduledDiagnostic = ConnectionDiagnostic(
+                shareID: diagnostic.shareID,
+                timestamp: diagnostic.timestamp,
+                stage: diagnostic.stage,
+                statusCode: diagnostic.statusCode,
+                summary: diagnostic.summary,
+                nextStep: scheduledNextStep,
+                isTransient: diagnostic.isTransient
+            )
+            recordDiagnostic(
+                scheduledDiagnostic,
+                for: currentShare,
+                logLevel: .error,
+                logMessage: logMessage
             )
 
             let shareID = currentShare.id

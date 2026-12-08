@@ -12,6 +12,13 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private let onSaved: (UUID) -> Void
     private let onCancelNew: (() -> Void)?
 
+    private static let diagnosticsDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
+
     private var observerID: UUID?
     private var passwordLoadTask: Task<Void, Never>?
     private var ssidTask: Task<Void, Never>?
@@ -20,6 +27,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private var mountCheckTask: Task<Void, Never>?
     private var mountMonitorTask: Task<Void, Never>?
     private var countdownTask: Task<Void, Never>?
+    private var diagnosticsCopyResetTask: Task<Void, Never>?
 
     private var draft: ShareConfig
     private var previousProtocol: ShareProtocol
@@ -41,6 +49,16 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private let adoptionIcon = NSImageView()
     private let adoptionTitleLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold), singleLine: true)
     private let adoptionDetailLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+
+    private var diagnosticsSection: SettingsSectionView?
+    private let diagnosticsIcon = NSImageView()
+    private let diagnosticsStageLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold))
+    private let diagnosticsSummaryLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .labelColor)
+    private let diagnosticsNextStepLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+    private var diagnosticsTimestampsRow: NSView?
+    private let diagnosticsTimestampsLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+    private let diagnosticsRetryButton = NSButton(title: String(localized: "Retry Now"), target: nil, action: nil)
+    private let diagnosticsCopyReportButton = NSButton(title: String(localized: "Copy Diagnostic Report"), target: nil, action: nil)
 
     private struct PathRowEntry {
         let container: NSStackView
@@ -167,6 +185,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         mountCheckTask?.cancel()
         mountMonitorTask?.cancel()
         countdownTask?.cancel()
+        diagnosticsCopyResetTask?.cancel()
         if let observerID {
             let vm = viewModel
             Task { @MainActor in
@@ -193,6 +212,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         sectionsStack.orientation = .vertical
         sectionsStack.alignment = .leading
         sectionsStack.spacing = 18
+        sectionsStack.detachesHiddenViews = true
         sectionsStack.translatesAutoresizingMaskIntoConstraints = false
 
         documentView.addSubview(sectionsStack)
@@ -213,12 +233,14 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             sectionsStack.addArrangedSubview(adoptionBanner)
         }
 
+        let diagnosticsSection = makeDiagnosticsSection()
         let connectionSection = makeConnectionSection()
         let credentialsSection = makeCredentialsSection()
         let networkSection = makeNetworkSection()
         let reconnectSection = makeReconnectSection()
-        sections.append(contentsOf: [connectionSection, credentialsSection, networkSection, reconnectSection])
+        sections.append(contentsOf: [diagnosticsSection, connectionSection, credentialsSection, networkSection, reconnectSection])
 
+        sectionsStack.addArrangedSubview(diagnosticsSection)
         sectionsStack.addArrangedSubview(connectionSection)
         sectionsStack.addArrangedSubview(credentialsSection)
         sectionsStack.addArrangedSubview(networkSection)
@@ -315,6 +337,66 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         ])
 
         section.addRow(row)
+        return section
+    }
+
+    private func makeDiagnosticsSection() -> SettingsSectionView {
+        let section = SettingsSectionView(title: String(localized: "Connection Diagnostics"))
+        diagnosticsSection = section
+
+        diagnosticsIcon.translatesAutoresizingMaskIntoConstraints = false
+        diagnosticsIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+        let textStack = NSStackView(views: [diagnosticsStageLabel, diagnosticsSummaryLabel, diagnosticsNextStepLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 4
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let headerRow = NSView()
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(diagnosticsIcon)
+        headerRow.addSubview(textStack)
+        NSLayoutConstraint.activate([
+            diagnosticsIcon.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+            diagnosticsIcon.topAnchor.constraint(equalTo: headerRow.topAnchor, constant: 2),
+            diagnosticsIcon.widthAnchor.constraint(equalToConstant: 16),
+            diagnosticsIcon.heightAnchor.constraint(equalToConstant: 16),
+
+            textStack.leadingAnchor.constraint(equalTo: diagnosticsIcon.trailingAnchor, constant: 10),
+            textStack.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            textStack.topAnchor.constraint(equalTo: headerRow.topAnchor),
+            textStack.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
+            diagnosticsStageLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
+            diagnosticsSummaryLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
+            diagnosticsNextStepLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor)
+        ])
+        section.addRow(headerRow)
+
+        diagnosticsTimestampsRow = section.addRow(diagnosticsTimestampsLabel)
+
+        diagnosticsRetryButton.bezelStyle = .rounded
+        diagnosticsRetryButton.controlSize = .small
+        diagnosticsRetryButton.target = self
+        diagnosticsRetryButton.action = #selector(retryNowClicked)
+        diagnosticsRetryButton.translatesAutoresizingMaskIntoConstraints = false
+
+        diagnosticsCopyReportButton.bezelStyle = .rounded
+        diagnosticsCopyReportButton.controlSize = .small
+        diagnosticsCopyReportButton.target = self
+        diagnosticsCopyReportButton.action = #selector(copyDiagnosticReportClicked)
+        diagnosticsCopyReportButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let spacer = NSView()
+        spacer.translatesAutoresizingMaskIntoConstraints = false
+
+        let actionsStack = NSStackView(views: [diagnosticsRetryButton, diagnosticsCopyReportButton, spacer])
+        actionsStack.orientation = .horizontal
+        actionsStack.alignment = .centerY
+        actionsStack.spacing = 8
+        actionsStack.translatesAutoresizingMaskIntoConstraints = false
+        section.addRow(actionsStack)
+
         return section
     }
 
@@ -1229,6 +1311,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         } else {
             retrySummaryLabel.stringValue = candidate.retryPolicy.summaryDescription
         }
+        updateDiagnosticsSection()
         updateReconnectStatusRow()
 
         // Result banner
@@ -1272,8 +1355,83 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
                 return
             }
         }
+        updateDiagnosticsSection()
         updateReconnectStatusRow()
         updateFooterButtons()
+    }
+
+    private func updateDiagnosticsSection() {
+        guard let diagnosticsSection else { return }
+        if isNewShare {
+            diagnosticsSection.isHidden = true
+            return
+        }
+
+        let latestShare = viewModel.shares.first(where: { $0.id == originalShare.id }) ?? originalShare
+        let status = viewModel.status(for: latestShare)
+        let mountPoints = viewModel.mountPoints(for: latestShare)
+        let retryState = viewModel.retryState(for: latestShare)
+        let diagnostic = viewModel.diagnostic(for: latestShare)
+        let summary = viewModel.connectionSummary(for: latestShare)
+
+        let shouldShow = !status.isConnected || diagnostic != nil
+        diagnosticsSection.isHidden = !shouldShow
+        guard shouldShow else { return }
+
+        let presentation = ShareStatusPresentation(
+            share: latestShare,
+            status: status,
+            mountPoints: mountPoints,
+            retryState: retryState,
+            diagnostic: diagnostic
+        )
+
+        if let diagnostic {
+            diagnosticsIcon.image = AppKitUI.makeSymbolImage(named: diagnostic.stage.symbolName, pointSize: 15)
+            diagnosticsIcon.contentTintColor = presentation.iconTint
+            if let code = diagnostic.statusCode {
+                diagnosticsStageLabel.stringValue = String(localized: "\(diagnostic.stage.title) (code \(code))")
+            } else {
+                diagnosticsStageLabel.stringValue = diagnostic.stage.title
+            }
+            diagnosticsSummaryLabel.stringValue = diagnostic.summary
+            diagnosticsNextStepLabel.stringValue = String(localized: "Next step: \(diagnostic.nextStep)")
+        } else {
+            diagnosticsIcon.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: 15)
+            diagnosticsIcon.contentTintColor = presentation.iconTint
+            diagnosticsStageLabel.stringValue = presentation.statusText
+            diagnosticsSummaryLabel.stringValue = status.isConnecting
+                ? String(localized: "Connecting to \(latestShare.normalizedHost)…")
+                : String(localized: "This share is not currently mounted.")
+            diagnosticsNextStepLabel.stringValue = status.isConnecting
+                ? String(localized: "Next step: Wait for the mount attempt to complete.")
+                : String(localized: "Next step: Click Retry Now or Test Connection to verify access.")
+        }
+
+        var timestampParts: [String] = []
+        if let connectedAt = summary?.lastConnectedAt {
+            timestampParts.append(
+                String(localized: "Last connected: \(Self.diagnosticsDateFormatter.string(from: connectedAt))")
+            )
+        }
+        let failureDate = summary?.lastFailureAt ?? (diagnostic?.stage == .paused ? nil : diagnostic?.timestamp)
+        if let failureDate {
+            timestampParts.append(
+                String(localized: "Last failure: \(Self.diagnosticsDateFormatter.string(from: failureDate))")
+            )
+        }
+        if timestampParts.isEmpty {
+            diagnosticsSection.setRow(diagnosticsTimestampsRow, hidden: true)
+        } else {
+            diagnosticsTimestampsLabel.stringValue = timestampParts.joined(separator: "  •  ")
+            diagnosticsSection.setRow(diagnosticsTimestampsRow, hidden: false)
+        }
+
+        diagnosticsRetryButton.isHidden = status.isConnected
+        diagnosticsRetryButton.title = presentation.isRetryAction
+            ? String(localized: "Retry Now")
+            : String(localized: "Connect")
+        diagnosticsRetryButton.isEnabled = !status.isConnecting && !hasUnsavedChanges && !isSaving
     }
 
     private func updateReconnectStatusRow() {
@@ -1293,7 +1451,8 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             share: latestShare,
             status: status,
             mountPoints: mountPoints,
-            retryState: retryState
+            retryState: retryState,
+            diagnostic: viewModel.diagnostic(for: latestShare)
         )
 
         if status.isConnecting {
@@ -1362,7 +1521,8 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
                 share: latestShare,
                 status: status,
                 mountPoints: viewModel.mountPoints(for: latestShare),
-                retryState: retryState
+                retryState: retryState,
+                diagnostic: viewModel.diagnostic(for: latestShare)
             )
             if status.isConnected {
                 secondaryButton.title = String(localized: "Unmount")
@@ -1568,6 +1728,22 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         let share = viewModel.shares.first(where: { $0.id == originalShare.id }) ?? originalShare
         Task { [weak self] in
             await self?.viewModel.retryShareNow(share)
+        }
+    }
+
+    @objc private func copyDiagnosticReportClicked() {
+        let latestShare = viewModel.shares.first(where: { $0.id == originalShare.id }) ?? originalShare
+        let report = viewModel.diagnosticReport(forShareID: latestShare.id)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(report, forType: .string)
+
+        diagnosticsCopyReportButton.title = String(localized: "Copied")
+        diagnosticsCopyResetTask?.cancel()
+        diagnosticsCopyResetTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled, let self else { return }
+            self.diagnosticsCopyReportButton.title = String(localized: "Copy Diagnostic Report")
         }
     }
 
