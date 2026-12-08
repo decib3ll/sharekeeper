@@ -79,7 +79,29 @@ jobs:
           done < <(security list-keychains -d user | tr -d '"')
           security list-keychains -d user -s build.keychain "${EXISTING_KEYCHAINS[@]}"
 
-          echo "SIGN_IDENTITY=${MACOS_SIGNING_IDENTITY:-ShareKeeper Signing}" >> "$GITHUB_ENV"
+          echo "Code-signing identities in build.keychain:"
+          identity_output="$(security find-identity -v -p codesigning build.keychain || true)"
+          printf '%s\n' "$identity_output"
+
+          identities="$(printf '%s\n' "$identity_output" | sed -n 's/.*"\(.*\)"/\1/p')"
+
+          identity=""
+          if [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
+            if printf '%s\n' "$identities" | grep -Fx "${MACOS_SIGNING_IDENTITY}" >/dev/null; then
+              identity="$MACOS_SIGNING_IDENTITY"
+            else
+              echo "::warning::MACOS_SIGNING_IDENTITY does not match an imported certificate; using the first imported identity."
+            fi
+          fi
+          if [ -z "$identity" ]; then
+            identity="$(printf '%s\n' "$identities" | sed -n '1p')"
+          fi
+          if [ -z "$identity" ]; then
+            echo "::error::No usable code-signing identity was imported. Check that MACOS_CERTIFICATE_P12 contains a certificate and its private key, and that MACOS_CERTIFICATE_PASSWORD is correct."
+            exit 1
+          fi
+          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "Using signing identity: $identity"
           rm -f "$RUNNER_TEMP/certificate.p12"
 
       - name: Build Release
