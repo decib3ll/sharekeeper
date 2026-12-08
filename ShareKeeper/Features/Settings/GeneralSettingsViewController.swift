@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class GeneralSettingsViewController: NSViewController {
     private let viewModel: AppViewModel
+    private let buildMetadata: AppBuildMetadata
     private var observerID: UUID?
     private var activeTransferTask: Task<Void, Never>?
 
@@ -53,8 +54,9 @@ final class GeneralSettingsViewController: NSViewController {
     private var transferStatusText: String?
     private var transferBannerMessage: (text: String, tone: BannerTone)?
 
-    init(viewModel: AppViewModel) {
+    init(viewModel: AppViewModel, buildMetadata: AppBuildMetadata = .current) {
         self.viewModel = viewModel
+        self.buildMetadata = buildMetadata
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -341,14 +343,58 @@ final class GeneralSettingsViewController: NSViewController {
     private func makeAboutSection() -> SettingsSectionView {
         let section = SettingsSectionView(title: String(localized: "About"))
 
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
-        let appVersionText = "\(version) (\(build))"
-
+        let applicationLabel = AppKitUI.makeLabel(
+            buildMetadata.aboutDetailText,
+            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            color: .secondaryLabelColor
+        )
+        applicationLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         section.addLabeledRow(
             title: String(localized: "Application"),
-            control: AppKitUI.makeLabel("ShareKeeper \(appVersionText)", color: .secondaryLabelColor, singleLine: true)
+            control: applicationLabel
         )
+
+        section.addLabeledRow(
+            title: String(localized: "Release Channel"),
+            control: AppKitUI.makeLabel(
+                buildMetadata.channel.displayName,
+                color: .secondaryLabelColor,
+                singleLine: true
+            )
+        )
+
+        if buildMetadata.channel == .beta {
+            let caption = AppKitUI.makeLabel(
+                String(localized: "Beta builds track the latest tested main branch and may change without a tagged release."),
+                font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+                color: .statusWarning
+            )
+            caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            section.addRow(caption)
+        }
+
+        if buildMetadata.provenanceURL != nil {
+            let sourceTitle = buildMetadata.channel == .beta
+                ? String(localized: "Beta Source")
+                : String(localized: "Source")
+            let linkButton = NSButton(
+                title: buildMetadata.provenanceLinkTitle,
+                target: self,
+                action: #selector(openBuildProvenanceURL)
+            )
+            linkButton.isBordered = false
+            linkButton.attributedTitle = NSAttributedString(
+                string: buildMetadata.provenanceLinkTitle,
+                attributes: [
+                    .foregroundColor: NSColor.linkColor,
+                    .underlineStyle: NSUnderlineStyle.single.rawValue,
+                    .font: NSFont.systemFont(ofSize: NSFont.systemFontSize)
+                ]
+            )
+            linkButton.setAccessibilityLabel(String(localized: "Open the build source reference"))
+            section.addLabeledRow(title: sourceTitle, control: linkButton)
+        }
+
         section.addLabeledRow(
             title: String(localized: "Developer"),
             control: AppKitUI.makeLabel("belle", color: .secondaryLabelColor, singleLine: true)
@@ -463,6 +509,12 @@ final class GeneralSettingsViewController: NSViewController {
     @objc private func mountAllClicked() {
         Task {
             await viewModel.mountAll()
+        }
+    }
+
+    @objc private func openBuildProvenanceURL() {
+        if let url = buildMetadata.provenanceURL {
+            NSWorkspace.shared.open(url)
         }
     }
 
