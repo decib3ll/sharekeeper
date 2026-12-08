@@ -1,0 +1,107 @@
+name: Tests
+
+# Validates ShareKeeper on pull requests, pushes to main, and manual dispatch.
+# Uses ad-hoc signing (`CODE_SIGN_IDENTITY=-`) and treats Swift compiler
+# warnings as errors without requiring distribution certificates.
+#
+# Codeberg commit statuses are reported from inside the job. If the self-hosted
+# runner is unavailable, no pending status is created; accepted limitation.
+#
+# Optional repository secrets:
+#   CODEBERG_TOKEN  Codeberg token with write access to bell/sharekeeper
+
+on:
+  pull_request:
+    paths:
+      - "**/*.swift"
+      - "**/*.xcstrings"
+      - "**/*.xcscheme"
+      - "**/*.xcproj"
+      - ".github/workflows/tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      # The GitHub repository is a mirror; commit statuses go to the canonical
+      # Codeberg repository, which shares the same commit SHAs.
+      CODEBERG_REPO: bell/sharekeeper
+      CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+      TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set Codeberg status to pending
+        if: env.CODEBERG_TOKEN != ''
+        env:
+          TARGET_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          curl -fsS -X POST \
+            "https://codeberg.org/api/v1/repos/${CODEBERG_REPO}/statuses/${TARGET_SHA}" \
+            -H "Authorization: token ${CODEBERG_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$(jq -n \
+              --arg state pending \
+              --arg target_url "${TARGET_URL}" \
+              --arg description "ShareKeeperTests are running..." \
+              --arg context "ci/github-actions-tests" \
+              '{state: $state, target_url: $target_url, description: $description, context: $context}')" \
+            || echo "::warning::Could not set the Codeberg commit status to pending."
+
+      - name: Run ShareKeeperTests
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/ShareKeeperTests.xcresult"
+          xcodebuild test \
+            -project sharekeeper.xcodeproj \
+            -scheme ShareKeeperTests \
+            -destination 'platform=macOS' \
+            -resultBundlePath "$RUNNER_TEMP/ShareKeeperTests.xcresult" \
+            CODE_SIGN_IDENTITY=- \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+
+      - name: Upload test results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShareKeeperTests.xcresult
+          path: ${{ runner.temp }}/ShareKeeperTests.xcresult
+          retention-days: 14
+
+      - name: Report final status to Codeberg
+        if: always() && env.CODEBERG_TOKEN != ''
+        env:
+          JOB_STATUS: ${{ job.status }}
+          TARGET_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          case "$JOB_STATUS" in
+            success) STATE="success" ;;
+            failure) STATE="failure" ;;
+            cancelled) STATE="error" ;;
+            *) STATE="error" ;;
+          esac
+
+          curl -fsS -X POST \
+            "https://codeberg.org/api/v1/repos/${CODEBERG_REPO}/statuses/${TARGET_SHA}" \
+            -H "Authorization: token ${CODEBERG_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$(jq -n \
+              --arg state "${STATE}" \
+              --arg target_url "${TARGET_URL}" \
+              --arg description "ShareKeeperTests finished: ${JOB_STATUS}" \
+              --arg context "ci/github-actions-tests" \
+              '{state: $state, target_url: $target_url, description: $description, context: $context}')" \
+            || echo "::warning::Could not report the final Codeberg commit status."

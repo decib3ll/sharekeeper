@@ -1,9 +1,11 @@
 name: Beta
 
 # Rolling beta channel. A push to main (mirrored from Codeberg) that touches a
-# Swift or CI file, or a manual dispatch, builds ShareKeeper, publishes the app
-# zip to OpenArtifact, and updates the separate `sharekeeper@beta` Homebrew
-# cask. README-only pushes do not build. Stable releases stay in release.yml.
+# Swift or CI file, or a manual dispatch, first runs ShareKeeperTests. The beta
+# build is published only when the test job completes successfully. It then
+# builds the app with beta channel/commit provenance, publishes the app zip to
+# OpenArtifact, and updates the separate `sharekeeper@beta` Homebrew cask.
+# README-only pushes do not build. Stable releases stay in release.yml.
 #
 # Repository secrets:
 #   CODEBERG_TOKEN              Codeberg token with write access to bell/sharekeeper
@@ -75,6 +77,26 @@ jobs:
               '{state: $state, target_url: $target_url, description: $description, context: $context}')" \
             || echo "::warning::Could not set the Codeberg commit status to pending."
 
+      - name: Run ShareKeeperTests
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/ShareKeeperTests.xcresult"
+          xcodebuild test \
+            -project sharekeeper.xcodeproj \
+            -scheme ShareKeeperTests \
+            -destination 'platform=macOS' \
+            -resultBundlePath "$RUNNER_TEMP/ShareKeeperTests.xcresult" \
+            CODE_SIGN_IDENTITY=- \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+
+      - name: Upload test results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShareKeeper-beta-test-results
+          path: ${{ runner.temp }}/ShareKeeperTests.xcresult
+          retention-days: 14
+
       - name: Import signing certificate
         if: env.MACOS_CERTIFICATE_P12 != ''
         run: |
@@ -141,6 +163,7 @@ jobs:
         run: |
           set -euo pipefail
           SELECTED_IDENTITY="${SIGN_IDENTITY:--}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
           xcodebuild \
             -project sharekeeper.xcodeproj \
@@ -154,10 +177,43 @@ jobs:
             build
 
           APP_PATH="$PWD/build/Release/ShareKeeper.app"
+          APP_PLIST="$APP_PATH/Contents/Info.plist"
           test -d "$APP_PATH"
 
-          INFO_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
+          set_plist_string() {
+            /usr/libexec/PlistBuddy -c "Delete :$1" "$APP_PLIST" >/dev/null 2>&1 || true
+            /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$APP_PLIST"
+          }
+
+          set_plist_string ShareKeeperChannel beta
+          set_plist_string ShareKeeperCommitSHA "$GITHUB_SHA"
+          set_plist_string ShareKeeperRef "${GITHUB_REF_NAME}"
+          set_plist_string ShareKeeperBuildDate "$BUILD_DATE"
+
+          codesign \
+            --force \
+            --sign "$SELECTED_IDENTITY" \
+            --preserve-metadata=entitlements,requirements,flags,runtime \
+            "$APP_PATH"
+
+          INFO_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PLIST")"
           test -n "$INFO_VERSION"
+
+          INFO_CHANNEL="$(/usr/libexec/PlistBuddy -c 'Print :ShareKeeperChannel' "$APP_PLIST")"
+          INFO_COMMIT="$(/usr/libexec/PlistBuddy -c 'Print :ShareKeeperCommitSHA' "$APP_PLIST")"
+          INFO_REF="$(/usr/libexec/PlistBuddy -c 'Print :ShareKeeperRef' "$APP_PLIST")"
+          if [ "$INFO_CHANNEL" != "beta" ]; then
+            echo "::error::Beta build metadata channel is '$INFO_CHANNEL', expected 'beta'."
+            exit 1
+          fi
+          if [ "$INFO_COMMIT" != "$GITHUB_SHA" ]; then
+            echo "::error::Beta build metadata commit is '$INFO_COMMIT', expected '$GITHUB_SHA'."
+            exit 1
+          fi
+          if [ -z "$INFO_REF" ]; then
+            echo "::error::Beta build metadata source ref is missing."
+            exit 1
+          fi
 
           # The run number keeps every beta build a distinct Homebrew version
           # while staying lexically after the previous one.
@@ -173,6 +229,7 @@ jobs:
             echo "ASSET=$ASSET"
           } >> "$GITHUB_ENV"
           echo "Beta version: ${BETA_VERSION}"
+          echo "Beta source: ${INFO_REF}@$(printf '%s' "$INFO_COMMIT" | cut -c1-7)"
 
       - name: Package beta artifact
         run: |

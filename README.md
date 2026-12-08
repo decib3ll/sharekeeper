@@ -75,7 +75,10 @@ brew install --cask decib3ll/tap/sharekeeper@beta
 
 The beta cask tracks the latest build from `main`, published to
 `https://artifacts.quantumdev.org/repos/raw/forgejo-public/sharekeeper/beta/`.
-Install either the stable cask or the beta cask, not both.
+Install either the stable cask or the beta cask, not both. Beta builds are gated
+on `ShareKeeperTests` and identify themselves in **Settings → General → About**
+with the **Beta** channel, source branch, short commit hash, and build date.
+Stable tagged builds identify themselves with **Stable** and their release tag.
 
 ### Manual
 
@@ -123,6 +126,8 @@ The menu bar popover shows each share's status and provides **Mount All**, **Set
 **Settings → Logs** displays a live status summary and the 50 most recent events (hydrated from disk across restarts), along with **Copy Diagnostic Report**, **Export Event History…** (which writes the full retained history as a versioned JSON document), **Copy Logs**, and **Clear** (which clears both visible and persisted history after confirmation without modifying shares, preferences, or credentials).
 
 **Settings → General → Configuration** exports and imports share definitions and preferences as versioned JSON. Saved passwords are excluded by default. Encrypted credential export requires an explicit warning confirmation and a passphrase; imports validate the file first, show a migration checklist with per-share conflict and credential status, and can reuse matching Keychain items or prompt for passwords before anything is saved.
+
+**Settings → General → About** shows the application version and build, release channel, and build provenance. Beta builds show a link to the source commit; tagged stable builds show the release tag and link to the corresponding Codeberg release.
 
 | Event | Behavior |
 | :--- | :--- |
@@ -185,6 +190,16 @@ The menu bar popover shows each share's status and provides **Mount All**, **Set
 ## Contributing
 
 Codeberg is the canonical repository and GitHub is its mirror. Issues and pull requests are welcome at <https://codeberg.org/bell/sharekeeper>. Keep engine logic actor-isolated, UI on the main actor, and avoid unbounded queues or new dependencies.
+
+Run the test suite locally before submitting:
+
+```sh
+xcodebuild test \
+  -project sharekeeper.xcodeproj \
+  -scheme ShareKeeperTests \
+  -destination 'platform=macOS' \
+  CODE_SIGN_IDENTITY=-
+```
 
 ## License
 

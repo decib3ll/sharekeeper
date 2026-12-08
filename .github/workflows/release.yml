@@ -12,6 +12,8 @@ name: Release
 # Without MACOS_CERTIFICATE_P12 the build is ad-hoc signed.
 #
 # Push a vX.Y.Z tag to run this workflow. Do not create releases manually.
+# Release builds are test-gated, pinned to the tag SHA, and stamped with stable
+# channel/tag provenance for Settings → General → About.
 
 on:
   push:
@@ -54,6 +56,26 @@ jobs:
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           xcodebuild -version
+
+      - name: Run ShareKeeperTests
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/ShareKeeperTests.xcresult"
+          xcodebuild test \
+            -project sharekeeper.xcodeproj \
+            -scheme ShareKeeperTests \
+            -destination 'platform=macOS' \
+            -resultBundlePath "$RUNNER_TEMP/ShareKeeperTests.xcresult" \
+            CODE_SIGN_IDENTITY=- \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+
+      - name: Upload test results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShareKeeper-release-test-results
+          path: ${{ runner.temp }}/ShareKeeperTests.xcresult
+          retention-days: 14
 
       - name: Import signing certificate
         if: env.MACOS_CERTIFICATE_P12 != ''
@@ -121,6 +143,7 @@ jobs:
         run: |
           set -euo pipefail
           SELECTED_IDENTITY="${SIGN_IDENTITY:--}"
+          BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
           xcodebuild \
             -project sharekeeper.xcodeproj \
@@ -134,11 +157,44 @@ jobs:
             build
 
           APP_PATH="$PWD/build/Release/ShareKeeper.app"
+          APP_PLIST="$APP_PATH/Contents/Info.plist"
           test -d "$APP_PATH"
 
-          INFO_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
+          set_plist_string() {
+            /usr/libexec/PlistBuddy -c "Delete :$1" "$APP_PLIST" >/dev/null 2>&1 || true
+            /usr/libexec/PlistBuddy -c "Add :$1 string $2" "$APP_PLIST"
+          }
+
+          set_plist_string ShareKeeperChannel stable
+          set_plist_string ShareKeeperCommitSHA "$GITHUB_SHA"
+          set_plist_string ShareKeeperRef "$TAG"
+          set_plist_string ShareKeeperBuildDate "$BUILD_DATE"
+
+          codesign \
+            --force \
+            --sign "$SELECTED_IDENTITY" \
+            --preserve-metadata=entitlements,requirements,flags,runtime \
+            "$APP_PATH"
+
+          INFO_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PLIST")"
           if [ "$INFO_VERSION" != "$VERSION" ]; then
             echo "::error::Tag version '$VERSION' does not match MARKETING_VERSION '$INFO_VERSION'."
+            exit 1
+          fi
+
+          INFO_CHANNEL="$(/usr/libexec/PlistBuddy -c 'Print :ShareKeeperChannel' "$APP_PLIST")"
+          INFO_COMMIT="$(/usr/libexec/PlistBuddy -c 'Print :ShareKeeperCommitSHA' "$APP_PLIST")"
+          INFO_REF="$(/usr/libexec/PlistBuddy -c 'Print :ShareKeeperRef' "$APP_PLIST")"
+          if [ "$INFO_CHANNEL" != "stable" ]; then
+            echo "::error::Stable build metadata channel is '$INFO_CHANNEL', expected 'stable'."
+            exit 1
+          fi
+          if [ "$INFO_COMMIT" != "$GITHUB_SHA" ]; then
+            echo "::error::Stable build metadata commit is '$INFO_COMMIT', expected '$GITHUB_SHA'."
+            exit 1
+          fi
+          if [ "$INFO_REF" != "$TAG" ]; then
+            echo "::error::Stable build metadata tag is '$INFO_REF', expected '$TAG'."
             exit 1
           fi
 
