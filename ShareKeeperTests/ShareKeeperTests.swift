@@ -1130,3 +1130,276 @@ struct MultiPathShareTests {
     }
 }
 
+// MARK: - Per-Share Reconnect Controls
+
+struct RetryPolicyConfigurationTests {
+    @Test func clampsDelaysAndAttemptsAndComputesSchedules() {
+        let standard = ShareRetryPolicy.default
+        #expect(standard.mode == .standard)
+        #expect((1...6).map { Int(standard.delay(forAttempt: $0)) } == [5, 15, 30, 60, 60, 60])
+
+        let exponential = ShareRetryPolicy(mode: .exponential, initialDelaySeconds: 2, maxDelaySeconds: 20)
+        #expect((1...6).map { Int(exponential.delay(forAttempt: $0)) } == [2, 4, 8, 16, 20, 20])
+
+        let fixed = ShareRetryPolicy(mode: .fixed, fixedIntervalSeconds: 12)
+        #expect(fixed.delay(forAttempt: 1) == 12)
+        #expect(fixed.delay(forAttempt: 9) == 12)
+
+        let clamped = ShareRetryPolicy(
+            mode: .exponential,
+            initialDelaySeconds: 0,
+            maxDelaySeconds: 99_999,
+            fixedIntervalSeconds: -5,
+            maxAttempts: 1_000
+        )
+        #expect(clamped.initialDelaySeconds == 1)
+        #expect(clamped.maxDelaySeconds == 3_600)
+        #expect(clamped.fixedIntervalSeconds == 1)
+        #expect(clamped.maxAttempts == 99)
+
+        let inverted = ShareRetryPolicy(mode: .exponential, initialDelaySeconds: 30, maxDelaySeconds: 10)
+        #expect(inverted.maxDelaySeconds == 30)
+    }
+
+    @Test func summariesDescribeModeAndAttemptLimit() {
+        #expect(ShareRetryPolicy.default.summaryDescription.contains("5s"))
+        #expect(
+            ShareRetryPolicy(mode: .fixed, fixedIntervalSeconds: 45, maxAttempts: 2)
+                .summaryDescription
+                .contains("45s")
+        )
+        #expect(ShareRetryPolicy(maxAttempts: 2).summaryDescription.contains("2 retries"))
+        #expect(
+            ShareRetryPolicy(mode: .exponential, initialDelaySeconds: 5, maxDelaySeconds: 40)
+                .summaryDescription
+                .contains("40s")
+        )
+    }
+
+    @Test func decodesLegacyPoliciesAndRoundTripsShareFields() throws {
+        let legacy = try JSONDecoder().decode(ShareRetryPolicy.self, from: Data("{}".utf8))
+        #expect(legacy == .default)
+
+        let custom = ShareRetryPolicy(
+            mode: .exponential,
+            initialDelaySeconds: 3,
+            maxDelaySeconds: 90,
+            fixedIntervalSeconds: 12,
+            maxAttempts: 7
+        )
+        let encodedPolicy = try JSONEncoder().encode(custom)
+        #expect(try JSONDecoder().decode(ShareRetryPolicy.self, from: encodedPolicy) == custom)
+
+        let share = ShareConfig(
+            displayName: "Paused",
+            host: "nas.local",
+            sharePath: "Media",
+            isAutoReconnectPaused: true,
+            retryPolicy: custom
+        )
+        let roundTripped = try JSONDecoder().decode(
+            ShareConfig.self,
+            from: JSONEncoder().encode(share)
+        )
+        #expect(roundTripped.isAutoReconnectPaused)
+        #expect(roundTripped.retryPolicy == custom)
+    }
+}
+
+struct RetrySchedulerControlTests {
+    @Test func exhaustionFollowsPolicyAndResetClearsAllState() async {
+        let scheduler = RetryScheduler()
+        let shareID = UUID()
+        let now = Date(timeIntervalSince1970: 1_000)
+        let policy = ShareRetryPolicy(mode: .fixed, fixedIntervalSeconds: 10, maxAttempts: 2)
+
+        let first = await scheduler.recordFailure(for: shareID, policy: policy, now: now)
+        #expect(first.attempt == 1)
+        #expect(first.delay == 10)
+        #expect(first.nextRetryDate == now.addingTimeInterval(10))
+        #expect(first.isExhausted == false)
+        #expect(await scheduler.shouldWait(for: shareID, now: now))
+        #expect(await scheduler.shouldWait(for: shareID, now: now.addingTimeInterval(10)) == false)
+        #expect(await scheduler.shouldSkipAutomaticRetry(for: shareID, now: now))
+
+        let second = await scheduler.recordFailure(for: shareID, policy: policy, now: now)
+        #expect(second.attempt == 2)
+        #expect(second.isExhausted == false)
+
+        let third = await scheduler.recordFailure(for: shareID, policy: policy, now: now)
+        #expect(third.isExhausted)
+        #expect(third.delay == nil)
+        #expect(third.nextRetryDate == nil)
+        #expect(await scheduler.state(for: shareID)?.isExhausted == true)
+        #expect(await scheduler.shouldSkipAutomaticRetry(for: shareID, now: now))
+
+        await scheduler.clearNextRetryDate(for: shareID)
+        #expect(await scheduler.state(for: shareID)?.nextRetryDate == nil)
+        #expect(await scheduler.state(for: shareID)?.isExhausted == true)
+
+        await scheduler.reset(for: shareID)
+        #expect(await scheduler.state(for: shareID) == nil)
+        #expect(await scheduler.shouldSkipAutomaticRetry(for: shareID, now: now) == false)
+    }
+}
+
+struct ReconnectControlEngineTests {
+    @Test func pausedShareSkipsAutomaticReconnectButManualActionsStillMount() async throws {
+        let tempDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let server = try await LoopbackTCPServer()
+        defer { server.stop() }
+
+        let mountPoint = URL(fileURLWithPath: "/Volumes/PausedShare")
+        let (engine, configStore, _, mounter) = makeEngineHarness(tempDir: tempDir)
+        mounter.configureMountResult(status: 0, mountPoints: [mountPoint])
+
+        let share = ShareConfig(
+            displayName: "PausedShare",
+            protocolType: .smb,
+            host: "127.0.0.1",
+            portOverride: server.port,
+            sharePath: "PausedShare",
+            username: "alice",
+            isAutoReconnectPaused: true
+        )
+
+        #expect(await engine.addOrUpdateShare(share, password: "pw") == .success)
+        #expect(mounter.recordedMountCalls().isEmpty)
+        #expect(await engine.currentSnapshot().statuses[share.id] == .notMounted)
+
+        // Explicit Mount All is a user action and should mount a paused share
+        // without changing the saved pause preference.
+        await engine.mountAll()
+        #expect(mounter.recordedMountCalls().count == 1)
+        #expect(await engine.currentSnapshot().statuses[share.id] == .connected(mountPoint: mountPoint))
+        #expect(try await configStore.loadShares().first?.isAutoReconnectPaused == true)
+
+        // Pause is persisted and an unexpected unmount does not auto-reconnect.
+        await engine.setAutoReconnectPaused(true, for: share.id)
+        mounter.setVolumes([])
+        await engine.handleWorkspaceUnmount(at: mountPoint)
+        #expect(mounter.recordedMountCalls().count == 1)
+        #expect(await engine.currentSnapshot().statuses[share.id] == .disconnected(lastError: "Dropped by macOS"))
+
+        // Retry Immediately bypasses the pause.
+        await engine.retryShareNow(id: share.id)
+        #expect(mounter.recordedMountCalls().count == 2)
+        #expect(await engine.currentSnapshot().statuses[share.id] == .connected(mountPoint: mountPoint))
+
+        // Resuming automatic reconnect clears the manual-unmount guard and mounts.
+        await engine.unmountShare(id: share.id)
+        #expect(await engine.currentSnapshot().statuses[share.id] == .disconnected(lastError: nil))
+        await engine.setAutoReconnectPaused(false, for: share.id)
+        #expect(mounter.recordedMountCalls().count == 3)
+        #expect(try await configStore.loadShares().first?.isAutoReconnectPaused == false)
+    }
+
+    @Test func retryLimitExhaustsAutomaticRetriesUntilManualRetry() async throws {
+        let tempDir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let server = try await LoopbackTCPServer()
+        defer { server.stop() }
+
+        let mountPoint = URL(fileURLWithPath: "/Volumes/Limited")
+        let (engine, _, _, mounter) = makeEngineHarness(tempDir: tempDir)
+        mounter.configureMountResult(status: -1, mountPoints: [])
+
+        let share = ShareConfig(
+            displayName: "Limited",
+            protocolType: .smb,
+            host: "127.0.0.1",
+            portOverride: server.port,
+            sharePath: "Limited",
+            username: "alice",
+            retryPolicy: ShareRetryPolicy(mode: .fixed, fixedIntervalSeconds: 60, maxAttempts: 1)
+        )
+
+        #expect(await engine.addOrUpdateShare(share, password: "pw") == .success)
+        #expect(await engine.currentSnapshot().retryStates[share.id]?.attempt == 1)
+        #expect(await engine.currentSnapshot().retryStates[share.id]?.isExhausted == false)
+
+        // Force the next automatic attempt immediately rather than waiting 60s.
+        await engine.performScheduledRetry(for: share.id)
+        let exhaustedState = await engine.currentSnapshot().retryStates[share.id]
+        #expect(exhaustedState?.attempt == 1)
+        #expect(exhaustedState?.isExhausted == true)
+        #expect(exhaustedState?.nextRetryDate == nil)
+
+        // Retry Immediately resets the exhausted backoff and succeeds.
+        mounter.configureMountResult(status: 0, mountPoints: [mountPoint])
+        await engine.retryShareNow(id: share.id)
+        #expect(await engine.currentSnapshot().statuses[share.id] == .connected(mountPoint: mountPoint))
+        #expect(await engine.currentSnapshot().retryStates[share.id] == nil)
+    }
+}
+
+struct ReconnectStatusPresentationTests {
+    @Test func presentsPauseCountdownAndLimitStates() {
+        let pausedShare = ShareConfig(
+            displayName: "Media",
+            host: "nas.local",
+            sharePath: "Media",
+            isAutoReconnectPaused: true
+        )
+        let paused = ShareStatusPresentation(
+            share: pausedShare,
+            status: .disconnected(lastError: nil),
+            mountPoints: [],
+            retryState: nil
+        )
+        #expect(paused.statusText == "Auto-reconnect paused")
+        #expect(paused.symbolName == "pause.circle.fill")
+        #expect(paused.isRetryAction == false)
+
+        let activeShare = ShareConfig(displayName: "Media", host: "nas.local", sharePath: "Media")
+        let now = Date(timeIntervalSince1970: 1_000)
+        let retryState = ShareRetryState(
+            attempt: 2,
+            consecutiveFailures: 2,
+            nextRetryDate: now.addingTimeInterval(12),
+            isExhausted: false
+        )
+        let countdown = ShareStatusPresentation(
+            share: activeShare,
+            status: .unreachable,
+            mountPoints: [],
+            retryState: retryState,
+            now: now
+        )
+        #expect(countdown.statusText == "Unreachable • Retrying in 12s")
+        #expect(countdown.isRetryAction)
+
+        let limitedShare = ShareConfig(
+            displayName: "Media",
+            host: "nas.local",
+            sharePath: "Media",
+            retryPolicy: ShareRetryPolicy(maxAttempts: 5)
+        )
+        let limited = ShareStatusPresentation(
+            share: limitedShare,
+            status: .unreachable,
+            mountPoints: [],
+            retryState: retryState,
+            now: now
+        )
+        #expect(limited.statusText == "Unreachable • Retry 2/5 in 12s")
+
+        let exhausted = ShareStatusPresentation(
+            share: activeShare,
+            status: .error("failed"),
+            mountPoints: [],
+            retryState: ShareRetryState(
+                attempt: 4,
+                consecutiveFailures: 4,
+                nextRetryDate: nil,
+                isExhausted: true
+            ),
+            now: now
+        )
+        #expect(exhausted.statusText == "Error — failed • Retry limit reached (4)")
+    }
+}
+

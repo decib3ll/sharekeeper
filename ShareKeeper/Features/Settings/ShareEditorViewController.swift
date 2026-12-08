@@ -19,6 +19,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private var saveTask: Task<Void, Never>?
     private var mountCheckTask: Task<Void, Never>?
     private var mountMonitorTask: Task<Void, Never>?
+    private var countdownTask: Task<Void, Never>?
 
     private var draft: ShareConfig
     private var previousProtocol: ShareProtocol
@@ -94,6 +95,33 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private let ssidNoteLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
     private let locationSettingsButton = NSButton(title: String(localized: "Location Settings"), target: nil, action: nil)
 
+    private var reconnectSection: SettingsSectionView?
+    private var reconnectStatusRow: NSView?
+    private let reconnectStatusIcon = NSImageView()
+    private let reconnectStatusSpinner = NSProgressIndicator()
+    private let reconnectStatusLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize))
+    private let retryNowButton = NSButton(title: String(localized: "Retry Now"), target: nil, action: nil)
+    private let pauseAutoReconnectSwitch = NSSwitch()
+    private let retryModePopUp = NSPopUpButton()
+    private var initialDelayRow: NSView?
+    private let initialDelayField = NSTextField()
+    private let initialDelayStepper = NSStepper()
+    private var maxDelayRow: NSView?
+    private let maxDelayField = NSTextField()
+    private let maxDelayStepper = NSStepper()
+    private var fixedIntervalRow: NSView?
+    private let fixedIntervalField = NSTextField()
+    private let fixedIntervalStepper = NSStepper()
+    private var retryDelayValidationRow: NSView?
+    private let retryDelayValidationLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .statusError)
+    private let limitRetriesSwitch = NSSwitch()
+    private var maxAttemptsRow: NSView?
+    private let maxAttemptsField = NSTextField()
+    private let maxAttemptsStepper = NSStepper()
+    private var maxAttemptsValidationRow: NSView?
+    private let maxAttemptsValidationLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .statusError)
+    private let retrySummaryLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+
     private let bannerDivider = AppKitUI.makeSeparator()
     private let bannerContainer = NSView()
     private let bannerIcon = NSImageView()
@@ -138,6 +166,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         saveTask?.cancel()
         mountCheckTask?.cancel()
         mountMonitorTask?.cancel()
+        countdownTask?.cancel()
         if let observerID {
             let vm = viewModel
             Task { @MainActor in
@@ -187,11 +216,13 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         let connectionSection = makeConnectionSection()
         let credentialsSection = makeCredentialsSection()
         let networkSection = makeNetworkSection()
-        sections.append(contentsOf: [connectionSection, credentialsSection, networkSection])
+        let reconnectSection = makeReconnectSection()
+        sections.append(contentsOf: [connectionSection, credentialsSection, networkSection, reconnectSection])
 
         sectionsStack.addArrangedSubview(connectionSection)
         sectionsStack.addArrangedSubview(credentialsSection)
         sectionsStack.addArrangedSubview(networkSection)
+        sectionsStack.addArrangedSubview(reconnectSection)
         for section in sections {
             section.widthAnchor.constraint(equalTo: sectionsStack.widthAnchor).isActive = true
         }
@@ -227,7 +258,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         updateUIState()
 
         observerID = viewModel.addObserver { [weak self] in
-            self?.updateFooterButtons()
+            self?.handleViewModelDidUpdate()
         }
 
         if !isNewShare {
@@ -245,6 +276,12 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
                 self.updateUIState()
             }
         }
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        countdownTask?.cancel()
+        countdownTask = nil
     }
 
     // MARK: - Section Builders
@@ -479,6 +516,181 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         return section
     }
 
+    private func makeReconnectSection() -> SettingsSectionView {
+        let section = SettingsSectionView(title: String(localized: "Automatic Reconnect"))
+        reconnectSection = section
+
+        reconnectStatusIcon.translatesAutoresizingMaskIntoConstraints = false
+        reconnectStatusIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+        reconnectStatusSpinner.style = .spinning
+        reconnectStatusSpinner.controlSize = .small
+        reconnectStatusSpinner.isDisplayedWhenStopped = false
+        reconnectStatusSpinner.translatesAutoresizingMaskIntoConstraints = false
+
+        retryNowButton.bezelStyle = .rounded
+        retryNowButton.controlSize = .small
+        retryNowButton.target = self
+        retryNowButton.action = #selector(retryNowClicked)
+        retryNowButton.translatesAutoresizingMaskIntoConstraints = false
+        retryNowButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        let statusContainer = NSView()
+        statusContainer.translatesAutoresizingMaskIntoConstraints = false
+        statusContainer.addSubview(reconnectStatusIcon)
+        statusContainer.addSubview(reconnectStatusSpinner)
+        statusContainer.addSubview(reconnectStatusLabel)
+        statusContainer.addSubview(retryNowButton)
+        NSLayoutConstraint.activate([
+            reconnectStatusIcon.leadingAnchor.constraint(equalTo: statusContainer.leadingAnchor),
+            reconnectStatusIcon.centerYAnchor.constraint(equalTo: statusContainer.centerYAnchor),
+            reconnectStatusIcon.widthAnchor.constraint(equalToConstant: 14),
+            reconnectStatusIcon.heightAnchor.constraint(equalToConstant: 14),
+
+            reconnectStatusSpinner.centerXAnchor.constraint(equalTo: reconnectStatusIcon.centerXAnchor),
+            reconnectStatusSpinner.centerYAnchor.constraint(equalTo: reconnectStatusIcon.centerYAnchor),
+
+            reconnectStatusLabel.leadingAnchor.constraint(equalTo: reconnectStatusIcon.trailingAnchor, constant: 8),
+            reconnectStatusLabel.topAnchor.constraint(equalTo: statusContainer.topAnchor),
+            reconnectStatusLabel.bottomAnchor.constraint(equalTo: statusContainer.bottomAnchor),
+            reconnectStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: retryNowButton.leadingAnchor, constant: -10),
+
+            retryNowButton.trailingAnchor.constraint(equalTo: statusContainer.trailingAnchor),
+            retryNowButton.centerYAnchor.constraint(equalTo: statusContainer.centerYAnchor)
+        ])
+        reconnectStatusRow = section.addRow(statusContainer)
+
+        pauseAutoReconnectSwitch.controlSize = .small
+        pauseAutoReconnectSwitch.target = self
+        pauseAutoReconnectSwitch.action = #selector(pauseAutoReconnectToggled)
+        section.addLabeledRow(
+            title: String(localized: "Pause Automatic Reconnect"),
+            control: pauseAutoReconnectSwitch,
+            maxLabelWidth: 180
+        )
+
+        for mode in RetryBackoffMode.allCases {
+            retryModePopUp.addItem(withTitle: mode.displayName)
+        }
+        retryModePopUp.target = self
+        retryModePopUp.action = #selector(retryModeChanged)
+        section.addLabeledRow(
+            title: String(localized: "Retry Behavior"),
+            control: retryModePopUp,
+            maxLabelWidth: 180
+        )
+
+        initialDelayRow = section.addLabeledRow(
+            title: String(localized: "Initial Delay"),
+            control: makeNumericStepperControl(
+                field: initialDelayField,
+                stepper: initialDelayStepper,
+                min: Double(ShareRetryPolicy.minimumDelaySeconds),
+                max: Double(ShareRetryPolicy.maximumDelaySeconds),
+                step: 5,
+                unitText: String(localized: "seconds"),
+                action: #selector(initialDelayStepped)
+            ),
+            maxLabelWidth: 180
+        )
+
+        maxDelayRow = section.addLabeledRow(
+            title: String(localized: "Maximum Delay"),
+            control: makeNumericStepperControl(
+                field: maxDelayField,
+                stepper: maxDelayStepper,
+                min: Double(ShareRetryPolicy.minimumDelaySeconds),
+                max: Double(ShareRetryPolicy.maximumDelaySeconds),
+                step: 15,
+                unitText: String(localized: "seconds"),
+                action: #selector(maxDelayStepped)
+            ),
+            maxLabelWidth: 180
+        )
+
+        fixedIntervalRow = section.addLabeledRow(
+            title: String(localized: "Retry Interval"),
+            control: makeNumericStepperControl(
+                field: fixedIntervalField,
+                stepper: fixedIntervalStepper,
+                min: Double(ShareRetryPolicy.minimumDelaySeconds),
+                max: Double(ShareRetryPolicy.maximumDelaySeconds),
+                step: 5,
+                unitText: String(localized: "seconds"),
+                action: #selector(fixedIntervalStepped)
+            ),
+            maxLabelWidth: 180
+        )
+
+        retryDelayValidationRow = section.addRow(retryDelayValidationLabel)
+
+        limitRetriesSwitch.controlSize = .small
+        limitRetriesSwitch.target = self
+        limitRetriesSwitch.action = #selector(limitRetriesToggled)
+        section.addLabeledRow(
+            title: String(localized: "Limit Retry Attempts"),
+            control: limitRetriesSwitch,
+            maxLabelWidth: 180
+        )
+
+        maxAttemptsRow = section.addLabeledRow(
+            title: String(localized: "Maximum Retries"),
+            control: makeNumericStepperControl(
+                field: maxAttemptsField,
+                stepper: maxAttemptsStepper,
+                min: Double(ShareRetryPolicy.minimumMaxAttempts),
+                max: Double(ShareRetryPolicy.maximumMaxAttempts),
+                step: 1,
+                unitText: String(localized: "retries"),
+                action: #selector(maxAttemptsStepped)
+            ),
+            maxLabelWidth: 180
+        )
+
+        maxAttemptsValidationRow = section.addRow(maxAttemptsValidationLabel)
+
+        section.addRow(makeInfoRow(label: retrySummaryLabel))
+
+        return section
+    }
+
+    private func makeNumericStepperControl(
+        field: NSTextField,
+        stepper: NSStepper,
+        min: Double,
+        max: Double,
+        step: Double,
+        unitText: String,
+        action: Selector
+    ) -> NSView {
+        configureTextField(field, placeholder: "", disableAutocorrect: true)
+        field.alignment = .right
+        field.widthAnchor.constraint(equalToConstant: 64).isActive = true
+
+        stepper.minValue = min
+        stepper.maxValue = max
+        stepper.increment = step
+        stepper.valueWraps = false
+        stepper.controlSize = .small
+        stepper.target = self
+        stepper.action = action
+        stepper.translatesAutoresizingMaskIntoConstraints = false
+
+        let unitLabel = AppKitUI.makeLabel(
+            unitText,
+            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            color: .secondaryLabelColor,
+            singleLine: true
+        )
+
+        let stack = NSStackView(views: [field, stepper, unitLabel])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        return stack
+    }
+
     private func setupBanner() {
         bannerDivider.isHidden = true
         bannerContainer.isHidden = true
@@ -592,6 +804,27 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         guestSwitch.state = draft.isGuestOrAnonymous ? .on : .off
         usernameField.stringValue = draft.username
         wifiSSIDField.stringValue = draft.wifiSSIDFilter ?? ""
+
+        pauseAutoReconnectSwitch.state = draft.isAutoReconnectPaused ? .on : .off
+        if let modeIndex = RetryBackoffMode.allCases.firstIndex(of: draft.retryPolicy.mode) {
+            retryModePopUp.selectItem(at: modeIndex)
+        }
+        initialDelayField.stringValue = String(draft.retryPolicy.initialDelaySeconds)
+        initialDelayStepper.integerValue = draft.retryPolicy.initialDelaySeconds
+        maxDelayField.stringValue = String(draft.retryPolicy.maxDelaySeconds)
+        maxDelayStepper.integerValue = draft.retryPolicy.maxDelaySeconds
+        fixedIntervalField.stringValue = String(draft.retryPolicy.fixedIntervalSeconds)
+        fixedIntervalStepper.integerValue = draft.retryPolicy.fixedIntervalSeconds
+
+        if let maxAttempts = draft.retryPolicy.maxAttempts {
+            limitRetriesSwitch.state = .on
+            maxAttemptsField.stringValue = String(maxAttempts)
+            maxAttemptsStepper.integerValue = maxAttempts
+        } else {
+            limitRetriesSwitch.state = .off
+            maxAttemptsField.stringValue = "5"
+            maxAttemptsStepper.integerValue = 5
+        }
     }
 
     private func rebuildPathRows(with paths: [String]) {
@@ -667,6 +900,38 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         }
         draft.isGuestOrAnonymous = guestSwitch.state == .on
         draft.username = usernameField.stringValue
+        draft.isAutoReconnectPaused = pauseAutoReconnectSwitch.state == .on
+        draft.retryPolicy = builtRetryPolicy
+    }
+
+    private var selectedRetryMode: RetryBackoffMode {
+        let modeIndex = retryModePopUp.indexOfSelectedItem
+        if RetryBackoffMode.allCases.indices.contains(modeIndex) {
+            return RetryBackoffMode.allCases[modeIndex]
+        }
+        return draft.retryPolicy.mode
+    }
+
+    private func parsedInt(from field: NSTextField) -> Int? {
+        let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Int(trimmed)
+    }
+
+    private var builtRetryPolicy: ShareRetryPolicy {
+        let initialDelay = parsedInt(from: initialDelayField) ?? draft.retryPolicy.initialDelaySeconds
+        let maxDelay = parsedInt(from: maxDelayField) ?? draft.retryPolicy.maxDelaySeconds
+        let fixedInterval = parsedInt(from: fixedIntervalField) ?? draft.retryPolicy.fixedIntervalSeconds
+        let maxAttempts: Int? = limitRetriesSwitch.state == .on
+            ? (parsedInt(from: maxAttemptsField) ?? draft.retryPolicy.maxAttempts ?? 5)
+            : nil
+
+        return ShareRetryPolicy(
+            mode: selectedRetryMode,
+            initialDelaySeconds: initialDelay,
+            maxDelaySeconds: maxDelay,
+            fixedIntervalSeconds: fixedInterval,
+            maxAttempts: maxAttempts
+        )
     }
 
     private var builtDraft: ShareConfig {
@@ -680,6 +945,8 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
 
         let trimmedSSID = wifiSSIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         copy.wifiSSIDFilter = trimmedSSID.isEmpty ? nil : trimmedSSID
+        copy.isAutoReconnectPaused = pauseAutoReconnectSwitch.state == .on
+        copy.retryPolicy = builtRetryPolicy
         return copy
     }
 
@@ -703,6 +970,39 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         return nil
     }
 
+    private var retryDelayValidationMessage: String? {
+        let range = ShareRetryPolicy.minimumDelaySeconds...ShareRetryPolicy.maximumDelaySeconds
+        switch selectedRetryMode {
+        case .standard:
+            return nil
+        case .exponential:
+            guard let initialDelay = parsedInt(from: initialDelayField), range.contains(initialDelay) else {
+                return String(localized: "Enter an initial delay between 1 and 3600 seconds.")
+            }
+            guard let maxDelay = parsedInt(from: maxDelayField), range.contains(maxDelay) else {
+                return String(localized: "Enter a maximum delay between 1 and 3600 seconds.")
+            }
+            if maxDelay < initialDelay {
+                return String(localized: "Maximum delay must be at least the initial delay.")
+            }
+            return nil
+        case .fixed:
+            guard let fixedInterval = parsedInt(from: fixedIntervalField), range.contains(fixedInterval) else {
+                return String(localized: "Enter a retry interval between 1 and 3600 seconds.")
+            }
+            return nil
+        }
+    }
+
+    private var maxAttemptsValidationMessage: String? {
+        guard limitRetriesSwitch.state == .on else { return nil }
+        let range = ShareRetryPolicy.minimumMaxAttempts...ShareRetryPolicy.maximumMaxAttempts
+        guard let attempts = parsedInt(from: maxAttemptsField), range.contains(attempts) else {
+            return String(localized: "Enter a retry limit between 1 and 99 retries.")
+        }
+        return nil
+    }
+
     private var isAdopting: Bool {
         adoptionMountPoint != nil
     }
@@ -720,7 +1020,10 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     }
 
     private var isFormValid: Bool {
-        canTestConnection && !isMissingRequiredPassword
+        canTestConnection
+            && !isMissingRequiredPassword
+            && retryDelayValidationMessage == nil
+            && maxAttemptsValidationMessage == nil
     }
 
     private var hasUnsavedChanges: Bool {
@@ -897,6 +1200,37 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             locationSettingsButton.isHidden = true
         }
 
+        // Automatic Reconnect section
+        let mode = selectedRetryMode
+        reconnectSection?.setRow(initialDelayRow, hidden: mode != .exponential)
+        reconnectSection?.setRow(maxDelayRow, hidden: mode != .exponential)
+        reconnectSection?.setRow(fixedIntervalRow, hidden: mode != .fixed)
+
+        if let delayValidation = retryDelayValidationMessage {
+            retryDelayValidationLabel.stringValue = delayValidation
+            reconnectSection?.setRow(retryDelayValidationRow, hidden: false)
+        } else {
+            reconnectSection?.setRow(retryDelayValidationRow, hidden: true)
+        }
+
+        let limitEnabled = limitRetriesSwitch.state == .on
+        reconnectSection?.setRow(maxAttemptsRow, hidden: !limitEnabled)
+        if let attemptsValidation = maxAttemptsValidationMessage {
+            maxAttemptsValidationLabel.stringValue = attemptsValidation
+            reconnectSection?.setRow(maxAttemptsValidationRow, hidden: false)
+        } else {
+            reconnectSection?.setRow(maxAttemptsValidationRow, hidden: true)
+        }
+
+        if candidate.isAutoReconnectPaused {
+            retrySummaryLabel.stringValue = String(
+                localized: "Automatic reconnect is paused for this share. You can still mount or retry it manually."
+            )
+        } else {
+            retrySummaryLabel.stringValue = candidate.retryPolicy.summaryDescription
+        }
+        updateReconnectStatusRow()
+
         // Result banner
         let bannerContent: (message: String, success: Bool)?
         if let saveError {
@@ -926,6 +1260,91 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         updateFooterButtons()
     }
 
+    private func handleViewModelDidUpdate() {
+        if !isNewShare,
+           let latestShare = viewModel.shares.first(where: { $0.id == originalShare.id }) {
+            let localSwitchMatchesOriginal = (pauseAutoReconnectSwitch.state == .on) == originalShare.isAutoReconnectPaused
+            if latestShare.isAutoReconnectPaused != originalShare.isAutoReconnectPaused, localSwitchMatchesOriginal {
+                originalShare.isAutoReconnectPaused = latestShare.isAutoReconnectPaused
+                draft.isAutoReconnectPaused = latestShare.isAutoReconnectPaused
+                pauseAutoReconnectSwitch.state = latestShare.isAutoReconnectPaused ? .on : .off
+                updateUIState()
+                return
+            }
+        }
+        updateReconnectStatusRow()
+        updateFooterButtons()
+    }
+
+    private func updateReconnectStatusRow() {
+        if isNewShare {
+            reconnectSection?.setRow(reconnectStatusRow, hidden: true)
+            countdownTask?.cancel()
+            countdownTask = nil
+            return
+        }
+
+        reconnectSection?.setRow(reconnectStatusRow, hidden: false)
+        let latestShare = viewModel.shares.first(where: { $0.id == originalShare.id }) ?? originalShare
+        let status = viewModel.status(for: latestShare)
+        let mountPoints = viewModel.mountPoints(for: latestShare)
+        let retryState = viewModel.retryState(for: latestShare)
+        let presentation = ShareStatusPresentation(
+            share: latestShare,
+            status: status,
+            mountPoints: mountPoints,
+            retryState: retryState
+        )
+
+        if status.isConnecting {
+            reconnectStatusIcon.isHidden = true
+            reconnectStatusSpinner.startAnimation(nil)
+        } else {
+            reconnectStatusSpinner.stopAnimation(nil)
+            reconnectStatusIcon.isHidden = false
+            reconnectStatusIcon.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: 13)
+            reconnectStatusIcon.contentTintColor = presentation.iconTint
+        }
+
+        reconnectStatusLabel.stringValue = presentation.statusText
+        reconnectStatusLabel.textColor = presentation.labelTint
+
+        retryNowButton.isHidden = status.isConnected
+        retryNowButton.title = presentation.isRetryAction
+            ? String(localized: "Retry Now")
+            : String(localized: "Connect")
+        retryNowButton.isEnabled = !status.isConnecting && !hasUnsavedChanges && !isSaving
+
+        updateCountdownTask(for: latestShare, status: status, retryState: retryState)
+    }
+
+    private func updateCountdownTask(
+        for share: ShareConfig,
+        status: MountStatus,
+        retryState: ShareRetryState?
+    ) {
+        let needsTick = !isNewShare
+            && !share.isAutoReconnectPaused
+            && !status.isConnected
+            && !status.isConnecting
+            && retryState?.isExhausted != true
+            && retryState?.nextRetryDate != nil
+
+        if needsTick {
+            guard countdownTask == nil else { return }
+            countdownTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled, let self else { break }
+                    self.updateReconnectStatusRow()
+                }
+            }
+        } else {
+            countdownTask?.cancel()
+            countdownTask = nil
+        }
+    }
+
     private func updateFooterButtons() {
         testButton.title = isTesting
             ? String(localized: "Testing...")
@@ -936,10 +1355,22 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             secondaryButton.title = String(localized: "Cancel")
             secondaryButton.isEnabled = true
         } else {
-            let status = viewModel.status(for: originalShare)
-            secondaryButton.title = status.isConnected
-                ? String(localized: "Unmount")
-                : String(localized: "Mount Now")
+            let latestShare = viewModel.shares.first(where: { $0.id == originalShare.id }) ?? originalShare
+            let status = viewModel.status(for: latestShare)
+            let retryState = viewModel.retryState(for: latestShare)
+            let presentation = ShareStatusPresentation(
+                share: latestShare,
+                status: status,
+                mountPoints: viewModel.mountPoints(for: latestShare),
+                retryState: retryState
+            )
+            if status.isConnected {
+                secondaryButton.title = String(localized: "Unmount")
+            } else if presentation.isRetryAction {
+                secondaryButton.title = String(localized: "Retry Now")
+            } else {
+                secondaryButton.title = String(localized: "Mount Now")
+            }
             secondaryButton.isEnabled = !status.isConnecting && !hasUnsavedChanges && !isSaving
         }
 
@@ -966,6 +1397,14 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
                 ssidPermissionDenied = false
             } else if field === passwordField {
                 saveError = nil
+            } else if field === initialDelayField, let val = parsedInt(from: field) {
+                initialDelayStepper.integerValue = ShareRetryPolicy.clampedDelay(val)
+            } else if field === maxDelayField, let val = parsedInt(from: field) {
+                maxDelayStepper.integerValue = ShareRetryPolicy.clampedDelay(val)
+            } else if field === fixedIntervalField, let val = parsedInt(from: field) {
+                fixedIntervalStepper.integerValue = ShareRetryPolicy.clampedDelay(val)
+            } else if field === maxAttemptsField, let val = parsedInt(from: field) {
+                maxAttemptsStepper.integerValue = ShareRetryPolicy.clampedAttempts(val)
             }
         }
         updateUIState()
@@ -1077,14 +1516,74 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         }
     }
 
+    @objc private func pauseAutoReconnectToggled() {
+        updateUIState()
+    }
+
+    @objc private func retryModeChanged() {
+        updateUIState()
+    }
+
+    @objc private func initialDelayStepped() {
+        let value = ShareRetryPolicy.clampedDelay(initialDelayStepper.integerValue)
+        initialDelayField.stringValue = String(value)
+        if let currentMax = parsedInt(from: maxDelayField), currentMax < value {
+            maxDelayField.stringValue = String(value)
+            maxDelayStepper.integerValue = value
+        }
+        updateUIState()
+    }
+
+    @objc private func maxDelayStepped() {
+        var value = ShareRetryPolicy.clampedDelay(maxDelayStepper.integerValue)
+        if let currentInitial = parsedInt(from: initialDelayField), value < currentInitial {
+            value = currentInitial
+            maxDelayStepper.integerValue = value
+        }
+        maxDelayField.stringValue = String(value)
+        updateUIState()
+    }
+
+    @objc private func fixedIntervalStepped() {
+        let value = ShareRetryPolicy.clampedDelay(fixedIntervalStepper.integerValue)
+        fixedIntervalField.stringValue = String(value)
+        updateUIState()
+    }
+
+    @objc private func limitRetriesToggled() {
+        if limitRetriesSwitch.state == .on, parsedInt(from: maxAttemptsField) == nil {
+            maxAttemptsField.stringValue = "5"
+            maxAttemptsStepper.integerValue = 5
+        }
+        updateUIState()
+    }
+
+    @objc private func maxAttemptsStepped() {
+        let value = ShareRetryPolicy.clampedAttempts(maxAttemptsStepper.integerValue)
+        maxAttemptsField.stringValue = String(value)
+        updateUIState()
+    }
+
+    @objc private func retryNowClicked() {
+        let share = viewModel.shares.first(where: { $0.id == originalShare.id }) ?? originalShare
+        Task { [weak self] in
+            await self?.viewModel.retryShareNow(share)
+        }
+    }
+
     @objc private func secondaryClicked() {
         if let onCancelNew {
             onCancelNew()
             return
         }
-        let share = originalShare
+        let share = viewModel.shares.first(where: { $0.id == originalShare.id }) ?? originalShare
+        let isConnected = viewModel.status(for: share).isConnected
         Task { [weak self] in
-            await self?.viewModel.toggleMount(for: share)
+            if isConnected {
+                await self?.viewModel.unmountShare(share)
+            } else {
+                await self?.viewModel.retryShareNow(share)
+            }
         }
     }
 

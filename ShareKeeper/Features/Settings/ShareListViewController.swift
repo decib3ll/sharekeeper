@@ -3,7 +3,7 @@ import AppKit
 /// Sidebar and detail view for managing configured shares and adopting active
 /// network mounts inline without leaving the main Shares page.
 @MainActor
-final class ShareListViewController: NSSplitViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class ShareListViewController: NSSplitViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate {
     private enum SidebarRow {
         case sectionHeader(title: String, isFirstSection: Bool)
         case configuredShare(ShareConfig)
@@ -56,6 +56,9 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
 
         sidebarVC.tableView.dataSource = self
         sidebarVC.tableView.delegate = self
+        let contextMenu = NSMenu()
+        contextMenu.delegate = self
+        sidebarVC.tableView.menu = contextMenu
         sidebarVC.onAddClicked = { [weak self] in
             self?.startNewShareDraft()
         }
@@ -342,6 +345,18 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
         }
     }
 
+    func selectShare(id shareID: UUID) {
+        draftNewShare = nil
+        draftAdoption = nil
+        selectedIneligibleCandidate = nil
+        selectedShareID = shareID
+        operationError = nil
+        if isViewLoaded {
+            rebuildSidebarRows()
+            syncUI()
+        }
+    }
+
     private func startNewShareDraft() {
         operationError = nil
         draftAdoption = nil
@@ -427,6 +442,7 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
 
         case let .configuredShare(share):
             let status = viewModel.status(for: share)
+            let retryState = viewModel.retryState(for: share)
             let id = NSUserInterfaceItemIdentifier("ShareSidebarCell")
             let cell: ShareSidebarCellView
             if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? ShareSidebarCellView {
@@ -435,7 +451,7 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
                 cell = ShareSidebarCellView()
                 cell.identifier = id
             }
-            cell.configure(share: share, status: status)
+            cell.configure(share: share, status: status, retryState: retryState)
             return cell
 
         case let .adoptCandidate(candidate):
@@ -496,6 +512,109 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
                 }
             }
         }
+    }
+
+    // MARK: - NSMenuDelegate
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let clickedRow = sidebarVC.tableView.clickedRow
+        guard clickedRow >= 0,
+              sidebarRows.indices.contains(clickedRow),
+              case let .configuredShare(share) = sidebarRows[clickedRow] else {
+            return
+        }
+
+        let status = viewModel.status(for: share)
+        let retryState = viewModel.retryState(for: share)
+        let presentation = ShareStatusPresentation(
+            share: share,
+            status: status,
+            mountPoints: viewModel.mountPoints(for: share),
+            retryState: retryState
+        )
+
+        if status.isConnected {
+            let unmountItem = NSMenuItem(
+                title: String(localized: "Unmount"),
+                action: #selector(contextUnmountShare(_:)),
+                keyEquivalent: ""
+            )
+            unmountItem.target = self
+            unmountItem.representedObject = share.id
+            menu.addItem(unmountItem)
+        } else {
+            let retryTitle = presentation.isRetryAction
+                ? String(localized: "Retry Immediately")
+                : String(localized: "Connect")
+            let retryItem = NSMenuItem(
+                title: retryTitle,
+                action: #selector(contextRetryShare(_:)),
+                keyEquivalent: ""
+            )
+            retryItem.target = self
+            retryItem.representedObject = share.id
+            retryItem.isEnabled = !status.isConnecting
+            menu.addItem(retryItem)
+        }
+
+        menu.addItem(.separator())
+
+        let pauseTitle = share.isAutoReconnectPaused
+            ? String(localized: "Resume Automatic Reconnect")
+            : String(localized: "Pause Automatic Reconnect")
+        let pauseItem = NSMenuItem(
+            title: pauseTitle,
+            action: #selector(contextTogglePause(_:)),
+            keyEquivalent: ""
+        )
+        pauseItem.target = self
+        pauseItem.representedObject = share.id
+        menu.addItem(pauseItem)
+
+        let customizeItem = NSMenuItem(
+            title: String(localized: "Customize Retry Behavior…"),
+            action: #selector(contextCustomizeRetry(_:)),
+            keyEquivalent: ""
+        )
+        customizeItem.target = self
+        customizeItem.representedObject = share.id
+        menu.addItem(customizeItem)
+    }
+
+    @objc private func contextRetryShare(_ sender: NSMenuItem) {
+        guard let shareID = sender.representedObject as? UUID,
+              let share = viewModel.shares.first(where: { $0.id == shareID }) else {
+            return
+        }
+        Task {
+            await viewModel.retryShareNow(share)
+        }
+    }
+
+    @objc private func contextUnmountShare(_ sender: NSMenuItem) {
+        guard let shareID = sender.representedObject as? UUID,
+              let share = viewModel.shares.first(where: { $0.id == shareID }) else {
+            return
+        }
+        Task {
+            await viewModel.unmountShare(share)
+        }
+    }
+
+    @objc private func contextTogglePause(_ sender: NSMenuItem) {
+        guard let shareID = sender.representedObject as? UUID,
+              let share = viewModel.shares.first(where: { $0.id == shareID }) else {
+            return
+        }
+        Task {
+            await viewModel.toggleAutoReconnectPaused(for: share)
+        }
+    }
+
+    @objc private func contextCustomizeRetry(_ sender: NSMenuItem) {
+        guard let shareID = sender.representedObject as? UUID else { return }
+        selectShare(id: shareID)
     }
 }
 
@@ -755,12 +874,24 @@ private final class ShareSidebarCellView: NSTableCellView {
         ])
     }
 
-    func configure(share: ShareConfig, status: MountStatus) {
-        statusTint = status.tint
-        iconView.image = AppKitUI.makeSymbolImage(named: status.symbolName, pointSize: 11)
+    func configure(share: ShareConfig, status: MountStatus, retryState: ShareRetryState?) {
+        let presentation = ShareStatusPresentation(
+            share: share,
+            status: status,
+            mountPoints: [],
+            retryState: retryState
+        )
+        statusTint = presentation.iconTint
+        iconView.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: 11)
         nameLabel.stringValue = share.effectiveDisplayName
         badgeView.configure(protocolType: share.protocolType)
-        summaryLabel.stringValue = share.destinationSummary
+        if share.isAutoReconnectPaused {
+            summaryLabel.stringValue = String(localized: "\(share.destinationSummary) • Paused")
+        } else if retryState?.isExhausted == true {
+            summaryLabel.stringValue = String(localized: "\(share.destinationSummary) • Retry limit")
+        } else {
+            summaryLabel.stringValue = share.destinationSummary
+        }
         updateSelectionAppearance()
     }
 

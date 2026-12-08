@@ -173,11 +173,20 @@ nonisolated struct ConnectionTestResult: Equatable, Sendable {
     let message: String
 }
 
+/// Live retry-backoff metadata tracked per share.
+nonisolated struct ShareRetryState: Equatable, Sendable {
+    let attempt: Int
+    let consecutiveFailures: Int
+    let nextRetryDate: Date?
+    let isExhausted: Bool
+}
+
 /// Immutable snapshot pushed from `MountEngine` to `@MainActor` UI state.
 nonisolated struct MountEngineSnapshot: Equatable, Sendable {
     let shares: [ShareConfig]
     let statuses: [UUID: MountStatus]
     let connectedMountPoints: [UUID: [URL]]
+    let retryStates: [UUID: ShareRetryState]
     let logs: [LogEntry]
     let preferences: AppPreferences
     let networkSummary: String
@@ -187,6 +196,7 @@ nonisolated struct MountEngineSnapshot: Equatable, Sendable {
         shares: [ShareConfig],
         statuses: [UUID: MountStatus],
         connectedMountPoints: [UUID: [URL]] = [:],
+        retryStates: [UUID: ShareRetryState] = [:],
         logs: [LogEntry],
         preferences: AppPreferences,
         networkSummary: String,
@@ -195,6 +205,7 @@ nonisolated struct MountEngineSnapshot: Equatable, Sendable {
         self.shares = shares
         self.statuses = statuses
         self.connectedMountPoints = connectedMountPoints
+        self.retryStates = retryStates
         self.logs = logs
         self.preferences = preferences
         self.networkSummary = networkSummary
@@ -205,6 +216,7 @@ nonisolated struct MountEngineSnapshot: Equatable, Sendable {
         shares: [],
         statuses: [:],
         connectedMountPoints: [:],
+        retryStates: [:],
         logs: [],
         preferences: AppPreferences(),
         networkSummary: String(localized: "Checking network…"),

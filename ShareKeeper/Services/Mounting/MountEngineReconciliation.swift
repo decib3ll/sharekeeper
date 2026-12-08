@@ -4,35 +4,41 @@ import Foundation
 extension MountEngine {
     // MARK: - Reconciliation
 
-    func reconcileAndMount(forceRetry: Bool) async {
+    func reconcileAndMount(forceRetry: Bool, userInitiated: Bool = false) async {
         guard !shares.isEmpty else { return }
         isCheckingAll = true
         publishSnapshot()
 
-        await reconciliationGate.run(forceRetry: forceRetry) { [weak self] force in
+        await reconciliationGate.run(forceRetry: forceRetry, userInitiated: userInitiated) { [weak self] force, userInitiatedPass in
             guard let self else { return }
-            await self.performReconciliation(forceRetry: force)
+            await self.performReconciliation(forceRetry: force, userInitiated: userInitiatedPass)
         }
 
         isCheckingAll = false
         publishSnapshot()
     }
 
-    func performReconciliation(forceRetry: Bool) async {
+    func performReconciliation(forceRetry: Bool, userInitiated: Bool = false) async {
         guard !shares.isEmpty else { return }
 
         let mountedVolumes = await mounter.discoverMountedNetworkVolumes()
         let sharesToCheck = shares
         for share in sharesToCheck {
-            guard shares.contains(where: { $0.id == share.id }) else { continue }
-            await ensureMounted(share: share, mountedVolumes: mountedVolumes, forceRetry: forceRetry)
+            guard let latestShare = shares.first(where: { $0.id == share.id }) else { continue }
+            await ensureMounted(
+                share: latestShare,
+                mountedVolumes: mountedVolumes,
+                forceRetry: forceRetry,
+                userInitiated: userInitiated
+            )
         }
     }
 
     func ensureMounted(
         share: ShareConfig,
         mountedVolumes: [MountedVolumeInfo],
-        forceRetry: Bool
+        forceRetry: Bool,
+        userInitiated: Bool = false
     ) async {
         guard shares.contains(where: { $0.id == share.id }),
               !inFlightShareIDs.contains(share.id) else {
@@ -91,9 +97,12 @@ extension MountEngine {
 
         if detectedStaleMount {
             statuses[share.id] = .disconnected(lastError: String(localized: "Stale mount"))
-            sharesPendingRecoveryAlert.insert(share.id)
+            let currentShare = shares.first(where: { $0.id == share.id }) ?? share
+            if !currentShare.isAutoReconnectPaused {
+                sharesPendingRecoveryAlert.insert(share.id)
+            }
             await notificationManager.notify(
-                share: share,
+                share: currentShare,
                 event: .unexpectedDisconnect(reason: String(localized: "Stale mount failed responsiveness check and was reset."))
             )
         }
@@ -138,6 +147,16 @@ extension MountEngine {
             return
         }
 
+        let currentShare = shares.first(where: { $0.id == share.id }) ?? share
+        if currentShare.isAutoReconnectPaused && !userInitiated {
+            if healthyMountPoints.isEmpty {
+                if statuses[share.id] == nil || statuses[share.id]?.isConnecting == true {
+                    statuses[share.id] = .notMounted
+                }
+            }
+            return
+        }
+
         var missingTargets: [(path: String, url: URL)] = []
         for path in missingPaths {
             guard let mountURL = share.mountURL(forSharePath: path) else {
@@ -155,7 +174,7 @@ extension MountEngine {
             }
         }
 
-        if !forceRetry, await retryScheduler.shouldWait(for: share.id) {
+        if !forceRetry && !userInitiated, await retryScheduler.shouldSkipAutomaticRetry(for: share.id) {
             return
         }
 
@@ -167,8 +186,9 @@ extension MountEngine {
             port: share.effectivePort,
             timeoutSeconds: 2.0
         )
-        guard shares.contains(where: { $0.id == share.id }),
-              !manuallyUnmountedShareIDs.contains(share.id) else {
+        guard let refreshedShare = shares.first(where: { $0.id == share.id }),
+              !manuallyUnmountedShareIDs.contains(share.id),
+              !(refreshedShare.isAutoReconnectPaused && !userInitiated) else {
             return
         }
 
@@ -310,32 +330,73 @@ extension MountEngine {
         status: MountStatus,
         reason: String
     ) async {
-        let record = await retryScheduler.recordFailure(for: share.id)
+        let currentShare = shares.first(where: { $0.id == share.id }) ?? share
+
+        if currentShare.isAutoReconnectPaused {
+            statuses[currentShare.id] = status
+            appendLog(
+                shareName: currentShare.effectiveDisplayName,
+                protocolLabel: currentShare.protocolType.shortBadge,
+                level: .error,
+                message: String(localized: "\(reason) Automatic reconnect is paused.")
+            )
+            return
+        }
+
+        let record = await retryScheduler.recordFailure(
+            for: currentShare.id,
+            policy: currentShare.retryPolicy
+        )
+        if let retryState = await retryScheduler.state(for: currentShare.id) {
+            retryStates[currentShare.id] = retryState
+        } else {
+            retryStates.removeValue(forKey: currentShare.id)
+        }
 
         // Only a share that was previously mounted can meaningfully "recover".
-        if previouslyConnectedShareIDs.contains(share.id) {
-            sharesPendingRecoveryAlert.insert(share.id)
+        if previouslyConnectedShareIDs.contains(currentShare.id) {
+            sharesPendingRecoveryAlert.insert(currentShare.id)
         }
 
-        statuses[share.id] = status
-        appendLog(
-            shareName: share.effectiveDisplayName,
-            protocolLabel: share.protocolType.shortBadge,
-            level: .error,
-            message: String(localized: "\(reason) Retrying in \(Int(record.delay))s (attempt \(record.attempt)).")
-        )
+        statuses[currentShare.id] = status
 
-        let shareID = share.id
-        let task = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(record.delay))
-            guard !Task.isCancelled, let self else { return }
-            await self.mountShare(id: shareID, forceRetry: false)
+        if record.isExhausted {
+            let limit = currentShare.retryPolicy.maxAttempts ?? record.attempt
+            let limitMessage = limit == 1
+                ? String(localized: "\(reason) Automatic retry limit reached (1 retry).")
+                : String(localized: "\(reason) Automatic retry limit reached (\(limit) retries).")
+            appendLog(
+                shareName: currentShare.effectiveDisplayName,
+                protocolLabel: currentShare.protocolType.shortBadge,
+                level: .error,
+                message: limitMessage
+            )
+        } else if let delay = record.delay {
+            let logMessage: String
+            if let maxAttempts = currentShare.retryPolicy.maxAttempts {
+                logMessage = String(localized: "\(reason) Retrying in \(Int(delay))s (attempt \(record.attempt) of \(maxAttempts)).")
+            } else {
+                logMessage = String(localized: "\(reason) Retrying in \(Int(delay))s (attempt \(record.attempt)).")
+            }
+            appendLog(
+                shareName: currentShare.effectiveDisplayName,
+                protocolLabel: currentShare.protocolType.shortBadge,
+                level: .error,
+                message: logMessage
+            )
+
+            let shareID = currentShare.id
+            let task = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard !Task.isCancelled, let self else { return }
+                await self.performScheduledRetry(for: shareID)
+            }
+            await retryScheduler.setRetryTask(task, for: currentShare.id)
         }
-        await retryScheduler.setRetryTask(task, for: share.id)
 
         if record.consecutiveFailures >= Self.persistentFailureThreshold {
             await notificationManager.notify(
-                share: share,
+                share: currentShare,
                 event: .persistentFailure(
                     consecutiveFailures: record.consecutiveFailures,
                     lastError: reason
@@ -344,11 +405,37 @@ extension MountEngine {
         }
     }
 
+    func performScheduledRetry(for shareID: UUID) async {
+        await loadInitialStateIfNeeded()
+        guard let share = shares.first(where: { $0.id == shareID }),
+              !share.isAutoReconnectPaused,
+              !manuallyUnmountedShareIDs.contains(shareID) else {
+            return
+        }
+
+        await retryScheduler.clearNextRetryDate(for: shareID)
+        if let retryState = await retryScheduler.state(for: shareID) {
+            retryStates[shareID] = retryState
+        } else {
+            retryStates.removeValue(forKey: shareID)
+        }
+
+        let mountedVolumes = await mounter.discoverMountedNetworkVolumes()
+        await ensureMounted(
+            share: share,
+            mountedVolumes: mountedVolumes,
+            forceRetry: false,
+            userInitiated: false
+        )
+    }
+
     func resetBackoff(for shareID: UUID) async {
         await retryScheduler.reset(for: shareID)
+        retryStates.removeValue(forKey: shareID)
     }
 
     func resetAllBackoffs() async {
         await retryScheduler.resetAll()
+        retryStates.removeAll()
     }
 }

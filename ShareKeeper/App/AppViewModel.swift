@@ -9,6 +9,7 @@ final class AppViewModel {
     private(set) var shares: [ShareConfig] = []
     private(set) var statuses: [UUID: MountStatus] = [:]
     private(set) var connectedMountPoints: [UUID: [URL]] = [:]
+    private(set) var retryStates: [UUID: ShareRetryState] = [:]
     private(set) var logs: [LogEntry] = []
     private(set) var preferences = AppPreferences()
     private(set) var networkSummary = String(localized: "Checking network…")
@@ -41,6 +42,10 @@ final class AppViewModel {
 
     func status(for share: ShareConfig) -> MountStatus {
         statuses[share.id] ?? .disconnected(lastError: nil)
+    }
+
+    func retryState(for share: ShareConfig) -> ShareRetryState? {
+        retryStates[share.id]
     }
 
     func mountPoints(for share: ShareConfig) -> [URL] {
@@ -82,6 +87,10 @@ final class AppViewModel {
                     self.connectedMountPoints = snapshot.connectedMountPoints
                     changed = true
                 }
+                if self.retryStates != snapshot.retryStates {
+                    self.retryStates = snapshot.retryStates
+                    changed = true
+                }
                 if self.logs != snapshot.logs {
                     self.logs = snapshot.logs
                     changed = true
@@ -121,6 +130,20 @@ final class AppViewModel {
 
     func toggleMount(for share: ShareConfig) async {
         await engine.toggleMount(for: share.id)
+    }
+
+    func retryShareNow(_ share: ShareConfig) async {
+        await engine.retryShareNow(id: share.id)
+    }
+
+    @discardableResult
+    func setAutoReconnectPaused(_ paused: Bool, for share: ShareConfig) async -> ShareMutationResult {
+        await engine.setAutoReconnectPaused(paused, for: share.id)
+    }
+
+    @discardableResult
+    func toggleAutoReconnectPaused(for share: ShareConfig) async -> ShareMutationResult {
+        await engine.setAutoReconnectPaused(!share.isAutoReconnectPaused, for: share.id)
     }
 
     func openInFinder(for share: ShareConfig) {

@@ -32,3 +32,108 @@ extension MountStatus {
         }
     }
 }
+
+/// Combined presentation for a share's mount status, pause state, and retry countdown.
+struct ShareStatusPresentation {
+    let symbolName: String
+    let iconTint: NSColor
+    let labelTint: NSColor
+    let statusText: String
+    let isRetryAction: Bool
+
+    init(
+        share: ShareConfig,
+        status: MountStatus,
+        mountPoints: [URL],
+        retryState: ShareRetryState?,
+        now: Date = Date()
+    ) {
+        let isFailureStatus: Bool = {
+            switch status {
+            case .unreachable, .error:
+                return true
+            case let .disconnected(lastError):
+                return lastError != nil
+            case .connected, .connecting, .notMounted, .waitingForWiFi:
+                return false
+            }
+        }()
+        self.isRetryAction = !status.isConnected && !status.isConnecting && (retryState != nil || isFailureStatus)
+
+        if status.isConnected {
+            self.symbolName = status.symbolName
+            self.iconTint = status.tint
+            self.labelTint = status.labelTint
+            let baseText: String
+            if mountPoints.count > 1 {
+                let names = mountPoints.map(\.lastPathComponent).joined(separator: ", ")
+                baseText = String(localized: "Connected (\(names))")
+            } else {
+                baseText = status.statusText
+            }
+            self.statusText = share.isAutoReconnectPaused
+                ? String(localized: "\(baseText) • Auto-reconnect paused")
+                : baseText
+            return
+        }
+
+        if status.isConnecting {
+            self.symbolName = status.symbolName
+            self.iconTint = status.tint
+            self.labelTint = status.labelTint
+            self.statusText = status.statusText
+            return
+        }
+
+        if share.isAutoReconnectPaused {
+            self.symbolName = "pause.circle.fill"
+            self.iconTint = .secondaryLabelColor
+            self.labelTint = .secondaryLabelColor
+            switch status {
+            case .notMounted:
+                self.statusText = String(localized: "Auto-reconnect paused")
+            case let .disconnected(lastError) where lastError == nil:
+                self.statusText = String(localized: "Auto-reconnect paused")
+            default:
+                self.statusText = String(localized: "Paused • \(status.statusText)")
+            }
+            return
+        }
+
+        if let retryState {
+            if retryState.isExhausted {
+                self.symbolName = "exclamationmark.triangle.fill"
+                self.iconTint = .statusError
+                self.labelTint = .statusError
+                self.statusText = String(localized: "\(status.statusText) • Retry limit reached (\(retryState.attempt))")
+                return
+            }
+
+            self.symbolName = status.symbolName
+            self.iconTint = status.tint
+            self.labelTint = status.labelTint
+
+            if let nextRetryDate = retryState.nextRetryDate {
+                let remaining = max(0, Int(ceil(nextRetryDate.timeIntervalSince(now))))
+                if remaining > 0 {
+                    if let maxAttempts = share.retryPolicy.maxAttempts {
+                        self.statusText = String(localized: "\(status.statusText) • Retry \(retryState.attempt)/\(maxAttempts) in \(remaining)s")
+                    } else {
+                        self.statusText = String(localized: "\(status.statusText) • Retrying in \(remaining)s")
+                    }
+                } else {
+                    self.statusText = String(localized: "\(status.statusText) • Retrying soon")
+                }
+                return
+            }
+
+            self.statusText = status.statusText
+            return
+        }
+
+        self.symbolName = status.symbolName
+        self.iconTint = status.tint
+        self.labelTint = status.labelTint
+        self.statusText = status.statusText
+    }
+}

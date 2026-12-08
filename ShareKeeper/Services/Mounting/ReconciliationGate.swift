@@ -7,15 +7,18 @@ actor ReconciliationGate {
     private var isRunning = false
     private var hasPendingRequest = false
     private var pendingForceRetry = false
+    private var pendingUserInitiated = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
     func run(
         forceRetry: Bool,
-        operation: @Sendable @escaping (Bool) async -> Void
+        userInitiated: Bool,
+        operation: @Sendable @escaping (Bool, Bool) async -> Void
     ) async {
         if isRunning {
             hasPendingRequest = true
             pendingForceRetry = pendingForceRetry || forceRetry
+            pendingUserInitiated = pendingUserInitiated || userInitiated
             await withCheckedContinuation { continuation in
                 waiters.append(continuation)
             }
@@ -24,11 +27,14 @@ actor ReconciliationGate {
 
         isRunning = true
         var force = forceRetry
+        var userInitiatedPass = userInitiated
         repeat {
             hasPendingRequest = false
-            await operation(force)
+            await operation(force, userInitiatedPass)
             force = pendingForceRetry
+            userInitiatedPass = pendingUserInitiated
             pendingForceRetry = false
+            pendingUserInitiated = false
         } while hasPendingRequest
 
         isRunning = false

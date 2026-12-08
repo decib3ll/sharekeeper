@@ -123,12 +123,16 @@ extension MountEngine {
             }
 
             statuses[share.id] = .disconnected(lastError: String(localized: "Dropped by macOS"))
-            sharesPendingRecoveryAlert.insert(share.id)
+            if !share.isAutoReconnectPaused {
+                sharesPendingRecoveryAlert.insert(share.id)
+            }
             appendLog(
                 shareName: share.effectiveDisplayName,
                 protocolLabel: share.protocolType.shortBadge,
                 level: .warning,
-                message: String(localized: "Detected unexpected unmount at \(standardizedUnmounted.path).")
+                message: share.isAutoReconnectPaused
+                    ? String(localized: "Detected unexpected unmount at \(standardizedUnmounted.path) (automatic reconnect is paused).")
+                    : String(localized: "Detected unexpected unmount at \(standardizedUnmounted.path).")
             )
             publishSnapshot()
 
@@ -139,7 +143,12 @@ extension MountEngine {
 
             await resetBackoff(for: share.id)
             let mountedVolumes = await mounter.discoverMountedNetworkVolumes()
-            await ensureMounted(share: share, mountedVolumes: mountedVolumes, forceRetry: true)
+            await ensureMounted(
+                share: share,
+                mountedVolumes: mountedVolumes,
+                forceRetry: true,
+                userInitiated: false
+            )
         }
     }
 
@@ -194,6 +203,9 @@ extension MountEngine {
                     continue
                 }
                 if manuallyUnmountedShareIDs.contains(share.id) {
+                    continue
+                }
+                if share.isAutoReconnectPaused {
                     continue
                 }
                 if case .waitingForWiFi = statuses[share.id] {

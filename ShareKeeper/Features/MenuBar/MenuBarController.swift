@@ -5,14 +5,14 @@ import AppKit
 @MainActor
 final class MenuBarController: NSObject, NSPopoverDelegate {
     private let viewModel: AppViewModel
-    private let onOpenSettings: () -> Void
+    private let onOpenSettings: (UUID?) -> Void
     private let statusItem: NSStatusItem
     private var observerID: UUID?
     private var popover: NSPopover?
     private var lastSymbolName: String?
     private var lastAccessibilityLabel: String?
 
-    init(viewModel: AppViewModel, onOpenSettings: @escaping () -> Void) {
+    init(viewModel: AppViewModel, onOpenSettings: @escaping (UUID?) -> Void) {
         self.viewModel = viewModel
         self.onOpenSettings = onOpenSettings
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -76,10 +76,10 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
         let contentVC = MenuBarPopoverViewController(
             viewModel: viewModel,
-            onOpenSettings: { [weak self] in
+            onOpenSettings: { [weak self] shareID in
                 self?.closePopover()
                 Task { @MainActor [weak self] in
-                    self?.onOpenSettings()
+                    self?.onOpenSettings(shareID)
                 }
             },
             onDismiss: { [weak self] in
@@ -106,9 +106,10 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 @MainActor
 private final class MenuBarPopoverViewController: NSViewController {
     private let viewModel: AppViewModel
-    private let onOpenSettings: () -> Void
+    private let onOpenSettings: (UUID?) -> Void
     private let onDismiss: () -> Void
     private var observerID: UUID?
+    private var countdownTask: Task<Void, Never>?
 
     private let rootStack = NSStackView()
     private let networkSummaryLabel = AppKitUI.makeLabel(
@@ -124,11 +125,12 @@ private final class MenuBarPopoverViewController: NSViewController {
     private let emptyStateView = NSView()
     private let scrollView = NSScrollView()
     private let sharesStack = NSStackView()
+    private var shareRowViews: [MenuBarShareRowView] = []
     private var scrollHeightConstraint: NSLayoutConstraint?
 
     init(
         viewModel: AppViewModel,
-        onOpenSettings: @escaping () -> Void,
+        onOpenSettings: @escaping (UUID?) -> Void,
         onDismiss: @escaping () -> Void
     ) {
         self.viewModel = viewModel
@@ -143,6 +145,7 @@ private final class MenuBarPopoverViewController: NSViewController {
     }
 
     deinit {
+        countdownTask?.cancel()
         if let observerID {
             let vm = viewModel
             Task { @MainActor in
@@ -154,7 +157,7 @@ private final class MenuBarPopoverViewController: NSViewController {
     override func loadView() {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.widthAnchor.constraint(equalToConstant: 340).isActive = true
+        container.widthAnchor.constraint(equalToConstant: 370).isActive = true
 
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
@@ -194,6 +197,12 @@ private final class MenuBarPopoverViewController: NSViewController {
         observerID = viewModel.addObserver { [weak self] in
             self?.render()
         }
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        countdownTask?.cancel()
+        countdownTask = nil
     }
 
     private func makeHeaderSection() -> NSView {
@@ -384,6 +393,8 @@ private final class MenuBarPopoverViewController: NSViewController {
         )
 
         if isEmpty {
+            shareRowViews.removeAll()
+            updateCountdownTask()
             if scrollView.superview != nil {
                 scrollView.removeFromSuperview()
             }
@@ -418,14 +429,17 @@ private final class MenuBarPopoverViewController: NSViewController {
             sharesStack.removeArrangedSubview(subview)
             subview.removeFromSuperview()
         }
+        shareRowViews.removeAll()
 
         for share in viewModel.shares {
             let status = viewModel.status(for: share)
             let mountPoints = viewModel.mountPoints(for: share)
+            let retryState = viewModel.retryState(for: share)
             let row = MenuBarShareRowView(
                 share: share,
                 status: status,
                 mountPoints: mountPoints,
+                retryState: retryState,
                 onPrimaryAction: { [weak self] in
                     guard let self else { return }
                     if status.isConnected {
@@ -433,17 +447,31 @@ private final class MenuBarPopoverViewController: NSViewController {
                         self.onDismiss()
                     } else {
                         Task {
-                            await self.viewModel.mountShare(share)
+                            await self.viewModel.retryShareNow(share)
                         }
                     }
                 },
-                onToggleAction: { [weak self] in
+                onToggleMountAction: { [weak self] in
                     guard let self else { return }
                     Task {
-                        await self.viewModel.toggleMount(for: share)
+                        if status.isConnected {
+                            await self.viewModel.unmountShare(share)
+                        } else {
+                            await self.viewModel.retryShareNow(share)
+                        }
                     }
+                },
+                onTogglePauseAction: { [weak self] in
+                    guard let self else { return }
+                    Task {
+                        await self.viewModel.toggleAutoReconnectPaused(for: share)
+                    }
+                },
+                onCustomizeRetryAction: { [weak self] in
+                    self?.onOpenSettings(share.id)
                 }
             )
+            shareRowViews.append(row)
             sharesStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: sharesStack.widthAnchor).isActive = true
         }
@@ -453,6 +481,34 @@ private final class MenuBarPopoverViewController: NSViewController {
         }
         let contentHeight = sharesStack.fittingSize.height + 16
         scrollHeightConstraint?.constant = min(max(contentHeight, 48), 320)
+        updateCountdownTask()
+    }
+
+    private func updateCountdownTask() {
+        let needsCountdown = viewModel.shares.contains { share in
+            let status = viewModel.status(for: share)
+            guard !share.isAutoReconnectPaused, !status.isConnected, !status.isConnecting else {
+                return false
+            }
+            return viewModel.retryState(for: share)?.nextRetryDate != nil
+        }
+
+        if needsCountdown {
+            guard countdownTask == nil else { return }
+            countdownTask = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(1))
+                    guard !Task.isCancelled, let self else { break }
+                    let now = Date()
+                    for row in self.shareRowViews {
+                        row.refreshStatusText(now: now)
+                    }
+                }
+            }
+        } else {
+            countdownTask?.cancel()
+            countdownTask = nil
+        }
     }
 
     @objc private func mountAllClicked() {
@@ -462,7 +518,7 @@ private final class MenuBarPopoverViewController: NSViewController {
     }
 
     @objc private func openSettingsClicked() {
-        onOpenSettings()
+        onOpenSettings(nil)
     }
 
     @objc private func quitClicked() {
@@ -483,18 +539,40 @@ private extension AppKitUI {
 /// Single share row inside the menu bar popover.
 @MainActor
 private final class MenuBarShareRowView: ThemedSurfaceView {
+    private let share: ShareConfig
+    private let status: MountStatus
+    private let mountPoints: [URL]
+    private let retryState: ShareRetryState?
     private let onPrimaryAction: () -> Void
-    private let onToggleAction: () -> Void
+    private let onToggleMountAction: () -> Void
+    private let onTogglePauseAction: () -> Void
+    private let onCustomizeRetryAction: () -> Void
+
+    private let statusLabel = AppKitUI.makeLabel(
+        "",
+        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        color: .secondaryLabelColor,
+        singleLine: true
+    )
 
     init(
         share: ShareConfig,
         status: MountStatus,
         mountPoints: [URL],
+        retryState: ShareRetryState?,
         onPrimaryAction: @escaping () -> Void,
-        onToggleAction: @escaping () -> Void
+        onToggleMountAction: @escaping () -> Void,
+        onTogglePauseAction: @escaping () -> Void,
+        onCustomizeRetryAction: @escaping () -> Void
     ) {
+        self.share = share
+        self.status = status
+        self.mountPoints = mountPoints
+        self.retryState = retryState
         self.onPrimaryAction = onPrimaryAction
-        self.onToggleAction = onToggleAction
+        self.onToggleMountAction = onToggleMountAction
+        self.onTogglePauseAction = onTogglePauseAction
+        self.onCustomizeRetryAction = onCustomizeRetryAction
         super.init(
             fillColor: .popoverRowBackground,
             borderColor: .popoverRowBorder,
@@ -502,10 +580,16 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
             standardBorderWidth: 0.5,
             highContrastBorderWidth: 1
         )
-        setup(share: share, status: status, mountPoints: mountPoints)
+        setup()
     }
 
-    private func setup(share: ShareConfig, status: MountStatus, mountPoints: [URL]) {
+    private func setup() {
+        let presentation = ShareStatusPresentation(
+            share: share,
+            status: status,
+            mountPoints: mountPoints,
+            retryState: retryState
+        )
 
         let indicatorContainer = NSView()
         indicatorContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -527,8 +611,8 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
             ])
         } else {
             let imageView = NSImageView()
-            imageView.image = AppKitUI.makeSymbolImage(named: status.symbolName, pointSize: 13)
-            imageView.contentTintColor = status.tint
+            imageView.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: 13)
+            imageView.contentTintColor = presentation.iconTint
             imageView.translatesAutoresizingMaskIntoConstraints = false
             imageView.setAccessibilityHidden(true)
             indicatorContainer.addSubview(imageView)
@@ -552,20 +636,8 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         topLine.spacing = 6
         topLine.translatesAutoresizingMaskIntoConstraints = false
 
-        let statusDisplayText: String
-        if status.isConnected && mountPoints.count > 1 {
-            let names = mountPoints.map(\.lastPathComponent).joined(separator: ", ")
-            statusDisplayText = String(localized: "Connected (\(names))")
-        } else {
-            statusDisplayText = status.statusText
-        }
-
-        let statusLabel = AppKitUI.makeLabel(
-            statusDisplayText,
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
-            color: status.labelTint,
-            singleLine: true
-        )
+        statusLabel.stringValue = presentation.statusText
+        statusLabel.textColor = presentation.labelTint
 
         let textColumn = NSStackView(views: [topLine, statusLabel])
         textColumn.orientation = .vertical
@@ -576,9 +648,30 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         let primaryClickButton = NSButton(title: "", target: self, action: #selector(primaryClicked))
         primaryClickButton.isBordered = false
         primaryClickButton.isTransparent = true
-        primaryClickButton.toolTip = rowHelpText(for: share, status: status)
-        primaryClickButton.setAccessibilityLabel("\(share.effectiveDisplayName), \(statusDisplayText)")
+        primaryClickButton.isEnabled = !status.isConnecting
+        primaryClickButton.toolTip = rowHelpText(for: share, status: status, presentation: presentation)
+        primaryClickButton.setAccessibilityLabel("\(share.effectiveDisplayName), \(presentation.statusText)")
         primaryClickButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let pauseButton = NSButton(
+            image: AppKitUI.makeSymbolImage(
+                named: share.isAutoReconnectPaused ? "play.fill" : "pause.fill",
+                pointSize: 10.5
+            ) ?? NSImage(),
+            target: self,
+            action: #selector(pauseClicked)
+        )
+        pauseButton.bezelStyle = .rounded
+        pauseButton.controlSize = .small
+        pauseButton.toolTip = share.isAutoReconnectPaused
+            ? String(localized: "Resume automatic reconnect")
+            : String(localized: "Pause automatic reconnect")
+        pauseButton.setAccessibilityLabel(
+            share.isAutoReconnectPaused
+                ? String(localized: "Resume automatic reconnect for \(share.effectiveDisplayName)")
+                : String(localized: "Pause automatic reconnect for \(share.effectiveDisplayName)")
+        )
+        pauseButton.translatesAutoresizingMaskIntoConstraints = false
 
         let toggleButton = NSButton(
             image: AppKitUI.makeSymbolImage(
@@ -586,24 +679,31 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
                 pointSize: 11
             ) ?? NSImage(),
             target: self,
-            action: #selector(toggleClicked)
+            action: #selector(toggleMountClicked)
         )
         toggleButton.bezelStyle = .rounded
         toggleButton.controlSize = .small
         toggleButton.isEnabled = !status.isConnecting
-        toggleButton.toolTip = status.isConnected
-            ? String(localized: "Unmount share")
-            : String(localized: "Connect share")
-        toggleButton.setAccessibilityLabel(
-            status.isConnected
-                ? String(localized: "Unmount \(share.effectiveDisplayName)")
-                : String(localized: "Connect \(share.effectiveDisplayName)")
-        )
+        if status.isConnected {
+            toggleButton.toolTip = String(localized: "Unmount share")
+            toggleButton.setAccessibilityLabel(String(localized: "Unmount \(share.effectiveDisplayName)"))
+        } else if presentation.isRetryAction {
+            toggleButton.toolTip = String(localized: "Retry immediately")
+            toggleButton.setAccessibilityLabel(String(localized: "Retry \(share.effectiveDisplayName) immediately"))
+        } else {
+            toggleButton.toolTip = String(localized: "Connect share")
+            toggleButton.setAccessibilityLabel(String(localized: "Connect \(share.effectiveDisplayName)"))
+        }
         toggleButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let contextMenu = makeContextMenu(presentation: presentation)
+        self.menu = contextMenu
+        primaryClickButton.menu = contextMenu
 
         addSubview(indicatorContainer)
         addSubview(textColumn)
         addSubview(primaryClickButton)
+        addSubview(pauseButton)
         addSubview(toggleButton)
 
         NSLayoutConstraint.activate([
@@ -613,12 +713,17 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
             textColumn.leadingAnchor.constraint(equalTo: indicatorContainer.trailingAnchor, constant: 10),
             textColumn.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             textColumn.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-            textColumn.trailingAnchor.constraint(lessThanOrEqualTo: toggleButton.leadingAnchor, constant: -8),
+            textColumn.trailingAnchor.constraint(lessThanOrEqualTo: pauseButton.leadingAnchor, constant: -8),
 
             primaryClickButton.leadingAnchor.constraint(equalTo: leadingAnchor),
             primaryClickButton.topAnchor.constraint(equalTo: topAnchor),
             primaryClickButton.bottomAnchor.constraint(equalTo: bottomAnchor),
-            primaryClickButton.trailingAnchor.constraint(equalTo: toggleButton.leadingAnchor, constant: -6),
+            primaryClickButton.trailingAnchor.constraint(equalTo: pauseButton.leadingAnchor, constant: -6),
+
+            pauseButton.trailingAnchor.constraint(equalTo: toggleButton.leadingAnchor, constant: -4),
+            pauseButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            pauseButton.widthAnchor.constraint(equalToConstant: 26),
+            pauseButton.heightAnchor.constraint(equalToConstant: 22),
 
             toggleButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             toggleButton.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -627,10 +732,86 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         ])
     }
 
-    private func rowHelpText(for share: ShareConfig, status: MountStatus) -> String {
-        var base = status.isConnected
-            ? String(localized: "Open in Finder")
-            : String(localized: "Click to connect")
+    func refreshStatusText(now: Date) {
+        let presentation = ShareStatusPresentation(
+            share: share,
+            status: status,
+            mountPoints: mountPoints,
+            retryState: retryState,
+            now: now
+        )
+        statusLabel.stringValue = presentation.statusText
+    }
+
+    private func makeContextMenu(presentation: ShareStatusPresentation) -> NSMenu {
+        let menu = NSMenu()
+        if status.isConnected {
+            let openItem = NSMenuItem(
+                title: String(localized: "Open in Finder"),
+                action: #selector(primaryClicked),
+                keyEquivalent: ""
+            )
+            openItem.target = self
+            menu.addItem(openItem)
+
+            let unmountItem = NSMenuItem(
+                title: String(localized: "Unmount"),
+                action: #selector(toggleMountClicked),
+                keyEquivalent: ""
+            )
+            unmountItem.target = self
+            menu.addItem(unmountItem)
+        } else {
+            let retryTitle = presentation.isRetryAction
+                ? String(localized: "Retry Immediately")
+                : String(localized: "Connect")
+            let retryItem = NSMenuItem(
+                title: retryTitle,
+                action: #selector(toggleMountClicked),
+                keyEquivalent: ""
+            )
+            retryItem.target = self
+            retryItem.isEnabled = !status.isConnecting
+            menu.addItem(retryItem)
+        }
+
+        menu.addItem(.separator())
+
+        let pauseTitle = share.isAutoReconnectPaused
+            ? String(localized: "Resume Automatic Reconnect")
+            : String(localized: "Pause Automatic Reconnect")
+        let pauseItem = NSMenuItem(
+            title: pauseTitle,
+            action: #selector(pauseClicked),
+            keyEquivalent: ""
+        )
+        pauseItem.target = self
+        menu.addItem(pauseItem)
+
+        let customizeItem = NSMenuItem(
+            title: String(localized: "Customize Retry Behavior…"),
+            action: #selector(customizeRetryClicked),
+            keyEquivalent: ""
+        )
+        customizeItem.target = self
+        menu.addItem(customizeItem)
+
+        return menu
+    }
+
+    private func rowHelpText(
+        for share: ShareConfig,
+        status: MountStatus,
+        presentation: ShareStatusPresentation
+    ) -> String {
+        var base: String
+        if status.isConnected {
+            base = String(localized: "Open in Finder")
+        } else if presentation.isRetryAction {
+            base = String(localized: "Click to retry immediately")
+        } else {
+            base = String(localized: "Click to connect")
+        }
         if let readOnlyNote = share.protocolType.readOnlyNote {
             base += " — \(readOnlyNote)"
         }
@@ -641,7 +822,15 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         onPrimaryAction()
     }
 
-    @objc private func toggleClicked() {
-        onToggleAction()
+    @objc private func toggleMountClicked() {
+        onToggleMountAction()
+    }
+
+    @objc private func pauseClicked() {
+        onTogglePauseAction()
+    }
+
+    @objc private func customizeRetryClicked() {
+        onCustomizeRetryAction()
     }
 }

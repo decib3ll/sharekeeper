@@ -17,6 +17,7 @@ actor MountEngine {
 
     var shares: [ShareConfig] = []
     var statuses: [UUID: MountStatus] = [:]
+    var retryStates: [UUID: ShareRetryState] = [:]
     var logStore = MountLogStore()
     var preferences = AppPreferences()
     var networkSummary = String(localized: "Checking network…")
@@ -148,6 +149,7 @@ actor MountEngine {
             shares: shares,
             statuses: statuses,
             connectedMountPoints: orderedConnectedMountPoints(),
+            retryStates: retryStates,
             logs: logStore.entries,
             preferences: preferences,
             networkSummary: networkSummary,
@@ -291,11 +293,13 @@ actor MountEngine {
 
     func mountAll() async {
         await loadInitialStateIfNeeded()
+        // Mount All is an explicit user action, so it mounts paused shares too
+        // while leaving their automatic-reconnect preference unchanged.
         for share in shares {
             manuallyUnmountedShareIDs.remove(share.id)
             await resetBackoff(for: share.id)
         }
-        await reconcileAndMount(forceRetry: true)
+        await reconcileAndMount(forceRetry: true, userInitiated: true)
     }
 
     func mountShare(id shareID: UUID, forceRetry: Bool = true) async {
@@ -308,7 +312,88 @@ actor MountEngine {
         }
 
         let mountedVolumes = await mounter.discoverMountedNetworkVolumes()
-        await ensureMounted(share: share, mountedVolumes: mountedVolumes, forceRetry: forceRetry)
+        await ensureMounted(
+            share: share,
+            mountedVolumes: mountedVolumes,
+            forceRetry: forceRetry,
+            userInitiated: true
+        )
+    }
+
+    func retryShareNow(id shareID: UUID) async {
+        await loadInitialStateIfNeeded()
+        guard let share = shares.first(where: { $0.id == shareID }) else { return }
+
+        manuallyUnmountedShareIDs.remove(shareID)
+        await resetBackoff(for: shareID)
+        appendLog(
+            shareName: share.effectiveDisplayName,
+            protocolLabel: share.protocolType.shortBadge,
+            level: .info,
+            message: String(localized: "Retrying connection immediately.")
+        )
+        publishSnapshot()
+
+        let mountedVolumes = await mounter.discoverMountedNetworkVolumes()
+        await ensureMounted(
+            share: share,
+            mountedVolumes: mountedVolumes,
+            forceRetry: true,
+            userInitiated: true
+        )
+    }
+
+    @discardableResult
+    func setAutoReconnectPaused(_ paused: Bool, for shareID: UUID) async -> ShareMutationResult {
+        await loadInitialStateIfNeeded()
+        guard let index = shares.firstIndex(where: { $0.id == shareID }) else {
+            return .success
+        }
+        guard shares[index].isAutoReconnectPaused != paused else {
+            return .success
+        }
+
+        var updatedShares = shares
+        updatedShares[index].isAutoReconnectPaused = paused
+
+        if let error = await persistShares(updatedShares) {
+            return .persistenceFailure(error)
+        }
+
+        shares = updatedShares
+        let share = updatedShares[index]
+
+        if paused {
+            await resetBackoff(for: shareID)
+            sharesPendingRecoveryAlert.remove(shareID)
+            appendLog(
+                shareName: share.effectiveDisplayName,
+                protocolLabel: share.protocolType.shortBadge,
+                level: .info,
+                message: String(localized: "Paused automatic reconnect.")
+            )
+            publishSnapshot()
+        } else {
+            manuallyUnmountedShareIDs.remove(shareID)
+            await resetBackoff(for: shareID)
+            appendLog(
+                shareName: share.effectiveDisplayName,
+                protocolLabel: share.protocolType.shortBadge,
+                level: .info,
+                message: String(localized: "Resumed automatic reconnect.")
+            )
+            publishSnapshot()
+
+            let mountedVolumes = await mounter.discoverMountedNetworkVolumes()
+            await ensureMounted(
+                share: share,
+                mountedVolumes: mountedVolumes,
+                forceRetry: true,
+                userInitiated: false
+            )
+        }
+
+        return .success
     }
 
     func unmountShare(id shareID: UUID) async {

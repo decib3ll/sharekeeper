@@ -6,14 +6,20 @@ import AppKit
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let viewModel: AppViewModel
     private var window: NSWindow?
+    private weak var tabController: NSTabViewController?
+    private weak var shareListViewController: ShareListViewController?
 
     init(viewModel: AppViewModel) {
         self.viewModel = viewModel
         super.init()
     }
 
-    func show() {
+    func show(selectingShareID shareID: UUID? = nil) {
         if let existing = window {
+            if let shareID {
+                tabController?.selectedTabViewItemIndex = 0
+                shareListViewController?.selectShare(id: shareID)
+            }
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -23,7 +29,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         tabController.tabStyle = .toolbar
         tabController.transitionOptions = []
 
-        let sharesItem = NSTabViewItem(viewController: ShareListViewController(viewModel: viewModel))
+        let shareListVC = ShareListViewController(viewModel: viewModel)
+        if let shareID {
+            shareListVC.selectShare(id: shareID)
+        }
+        let sharesItem = NSTabViewItem(viewController: shareListVC)
         sharesItem.label = String(localized: "Shares")
         sharesItem.image = NSImage(
             systemSymbolName: "externaldrive.connected.to.line.below",
@@ -69,6 +79,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         newWindow.delegate = self
         newWindow.center()
 
+        self.tabController = tabController
+        self.shareListViewController = shareListVC
         self.window = newWindow
         newWindow.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -77,6 +89,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         window?.contentViewController = nil
         window?.delegate = nil
+        tabController = nil
+        shareListViewController = nil
         window = nil
     }
 }

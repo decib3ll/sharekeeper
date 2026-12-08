@@ -30,7 +30,7 @@
 | | |
 | :--- | :--- |
 | **Protocols** | SMB, FTP, NFS, WebDAV, and WebDAVS |
-| **Recovery** | Wake-from-sleep, network changes, stale mounts, and exponential backoff |
+| **Recovery** | Wake-from-sleep, network changes, stale mounts, and per-share retry policies with pause and retry-now controls |
 | **Security** | Login Keychain credentials and optional guest/anonymous access |
 | **Interface** | Menu bar status, mount/unmount actions, Finder shortcuts, optional notifications |
 | **Startup** | Launch at Login through `SMAppService`, with no helper daemon |
@@ -114,16 +114,18 @@ ShareKeeper is a menu bar app with no Dock icon (`LSUIElement`). It is hardened 
 2. On the **Shares** tab, click **+** and choose a protocol.
 3. Enter the host, optional port, and share/export path.
 4. Add credentials or enable **Guest / Anonymous**.
-5. Optionally set a Wi-Fi SSID filter, then use **Test Connection** and save.
+5. Optionally set a Wi-Fi SSID filter and customize retry behavior, then use **Test Connection** and save.
 
-The menu bar popover shows each share's status and provides **Mount All**, **Settings**, and **Quit**, plus per-share mount/unmount and open-in-Finder actions.
+The menu bar popover shows each share's status and provides **Mount All**, **Settings**, and **Quit**, plus per-share mount/unmount and open-in-Finder actions. Each share also has controls to pause or resume automatic reconnect, retry immediately, and open its retry settings. Right-clicking a share in the popover or in **Settings → Shares** exposes the same actions.
 
 | Event | Behavior |
 | :--- | :--- |
 | Watchdog | Checks shares every 15, 30, or 60 seconds (default 30). |
 | Network change | Reconciles about one second later. |
 | Wake from sleep | Waits three seconds for network interfaces, then reconciles. |
-| Mount failure | Backs off at 5s, 15s, 30s, then 60s; notifies after three consecutive failures. |
+| Mount failure | Uses the share's retry policy: progressive by default (5s, 15s, 30s, then 60s), exponential, or fixed interval, with an optional retry limit. Notifies after three consecutive failures. |
+| Paused share | Skips automatic reconnects until resumed. Manual mount, **Mount All**, and **Retry Immediately** still work. |
+| Retry limit reached | Stops automatic attempts for that share until **Retry Immediately**, a manual mount, a wake or network change, or a settings change resets the backoff. |
 | Manual unmount | Stays unmounted until mounted again or **Mount All** is used. |
 | Duplicate destination | Rejected by `protocol + host + port + path`. |
 

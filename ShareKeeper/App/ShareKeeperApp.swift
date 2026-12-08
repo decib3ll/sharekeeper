@@ -26,8 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         self.menuBarController = MenuBarController(
             viewModel: deps.appViewModel,
-            onOpenSettings: { [weak settingsController] in
-                settingsController?.show()
+            onOpenSettings: { [weak settingsController] shareID in
+                settingsController?.show(selectingShareID: shareID)
             }
         )
     }

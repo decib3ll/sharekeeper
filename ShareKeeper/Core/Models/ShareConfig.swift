@@ -1,5 +1,167 @@
 import Foundation
 
+/// Per-share automatic retry backoff strategy.
+nonisolated enum RetryBackoffMode: String, CaseIterable, Codable, Hashable, Sendable {
+    /// ShareKeeper's default progressive schedule (5s, 15s, 30s, 60s).
+    case standard
+    /// Custom exponential backoff starting at `initialDelaySeconds` and doubling up to `maxDelaySeconds`.
+    case exponential
+    /// Constant interval between retry attempts (`fixedIntervalSeconds`).
+    case fixed
+
+    var displayName: String {
+        switch self {
+        case .standard:
+            return String(localized: "Default (Progressive)")
+        case .exponential:
+            return String(localized: "Exponential Backoff")
+        case .fixed:
+            return String(localized: "Fixed Interval")
+        }
+    }
+}
+
+/// Customizable per-share retry timing and attempt limits.
+nonisolated struct ShareRetryPolicy: Equatable, Hashable, Codable, Sendable {
+    static let standardScheduleSeconds = [5, 15, 30, 60]
+    static let minimumDelaySeconds = 1
+    static let maximumDelaySeconds = 3600
+    static let minimumMaxAttempts = 1
+    static let maximumMaxAttempts = 99
+
+    var mode: RetryBackoffMode
+    var initialDelaySeconds: Int
+    var maxDelaySeconds: Int
+    var fixedIntervalSeconds: Int
+    /// Maximum automatic retry attempts after a failure, or `nil` for unlimited.
+    var maxAttempts: Int?
+
+    init(
+        mode: RetryBackoffMode = .standard,
+        initialDelaySeconds: Int = 5,
+        maxDelaySeconds: Int = 300,
+        fixedIntervalSeconds: Int = 30,
+        maxAttempts: Int? = nil
+    ) {
+        self.mode = mode
+        let clampedInitial = Self.clampedDelay(initialDelaySeconds)
+        self.initialDelaySeconds = clampedInitial
+        self.maxDelaySeconds = max(clampedInitial, Self.clampedDelay(maxDelaySeconds))
+        self.fixedIntervalSeconds = Self.clampedDelay(fixedIntervalSeconds)
+        self.maxAttempts = maxAttempts.map(Self.clampedAttempts)
+    }
+
+    static let `default` = ShareRetryPolicy()
+
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case initialDelaySeconds
+        case maxDelaySeconds
+        case fixedIntervalSeconds
+        case maxAttempts
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedMode = try container.decodeIfPresent(RetryBackoffMode.self, forKey: .mode) ?? .standard
+        let decodedInitial = try container.decodeIfPresent(Int.self, forKey: .initialDelaySeconds) ?? 5
+        let decodedMax = try container.decodeIfPresent(Int.self, forKey: .maxDelaySeconds) ?? 300
+        let decodedFixed = try container.decodeIfPresent(Int.self, forKey: .fixedIntervalSeconds) ?? 30
+        let decodedAttempts = try container.decodeIfPresent(Int.self, forKey: .maxAttempts)
+
+        self.init(
+            mode: decodedMode,
+            initialDelaySeconds: decodedInitial,
+            maxDelaySeconds: decodedMax,
+            fixedIntervalSeconds: decodedFixed,
+            maxAttempts: decodedAttempts
+        )
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(initialDelaySeconds, forKey: .initialDelaySeconds)
+        try container.encode(maxDelaySeconds, forKey: .maxDelaySeconds)
+        try container.encode(fixedIntervalSeconds, forKey: .fixedIntervalSeconds)
+        try container.encodeIfPresent(maxAttempts, forKey: .maxAttempts)
+    }
+
+    static func clampedDelay(_ seconds: Int) -> Int {
+        min(max(seconds, minimumDelaySeconds), maximumDelaySeconds)
+    }
+
+    static func clampedAttempts(_ attempts: Int) -> Int {
+        min(max(attempts, minimumMaxAttempts), maximumMaxAttempts)
+    }
+
+    /// Computes the retry delay in seconds for a 1-based retry attempt number.
+    func delay(forAttempt attempt: Int) -> TimeInterval {
+        let normalizedAttempt = max(attempt, 1)
+        switch mode {
+        case .standard:
+            let index = min(normalizedAttempt - 1, Self.standardScheduleSeconds.count - 1)
+            return TimeInterval(Self.standardScheduleSeconds[index])
+
+        case .exponential:
+            let initial = Self.clampedDelay(initialDelaySeconds)
+            let maximum = max(initial, Self.clampedDelay(maxDelaySeconds))
+            var current = initial
+            if normalizedAttempt > 1 {
+                for _ in 1..<normalizedAttempt {
+                    if current >= maximum {
+                        current = maximum
+                        break
+                    }
+                    current = min(maximum, current * 2)
+                }
+            }
+            return TimeInterval(current)
+
+        case .fixed:
+            return TimeInterval(Self.clampedDelay(fixedIntervalSeconds))
+        }
+    }
+
+    /// Human-readable summary of the configured retry schedule for Settings UI.
+    var summaryDescription: String {
+        let limitSuffix: String
+        if let maxAttempts {
+            let clamped = Self.clampedAttempts(maxAttempts)
+            limitSuffix = clamped == 1
+                ? String(localized: " (stops after 1 retry)")
+                : String(localized: " (stops after \(clamped) retries)")
+        } else {
+            limitSuffix = String(localized: " until connected")
+        }
+
+        switch mode {
+        case .standard:
+            return String(localized: "Retries at 5s, 15s, 30s, then every 60s\(limitSuffix).")
+        case .exponential:
+            let initial = Self.clampedDelay(initialDelaySeconds)
+            let maximum = max(initial, Self.clampedDelay(maxDelaySeconds))
+            var preview: [Int] = []
+            var step = initial
+            for _ in 0..<4 {
+                preview.append(step)
+                if step >= maximum {
+                    break
+                }
+                step = min(maximum, step * 2)
+            }
+            let previewText = preview.map { "\($0)s" }.joined(separator: ", ")
+            if preview.last == maximum {
+                return String(localized: "Retries at \(previewText), repeating at \(maximum)s\(limitSuffix).")
+            }
+            return String(localized: "Retries starting at \(previewText) up to \(maximum)s\(limitSuffix).")
+        case .fixed:
+            let interval = Self.clampedDelay(fixedIntervalSeconds)
+            return String(localized: "Retries every \(interval)s\(limitSuffix).")
+        }
+    }
+}
+
 /// Persistent definition of a network share (with one or more share/subpath entries on
 /// the same host and credentials) kept mounted by ShareKeeper.
 nonisolated struct ShareConfig: Identifiable, Codable, Hashable, Sendable {
@@ -12,6 +174,8 @@ nonisolated struct ShareConfig: Identifiable, Codable, Hashable, Sendable {
     var username: String
     var isGuestOrAnonymous: Bool
     var wifiSSIDFilter: String?
+    var isAutoReconnectPaused: Bool
+    var retryPolicy: ShareRetryPolicy
 
     /// Primary share/export path (or empty string when targeting the server root).
     var sharePath: String {
@@ -41,7 +205,9 @@ nonisolated struct ShareConfig: Identifiable, Codable, Hashable, Sendable {
         sharePaths: [String]? = nil,
         username: String = "",
         isGuestOrAnonymous: Bool = false,
-        wifiSSIDFilter: String? = nil
+        wifiSSIDFilter: String? = nil,
+        isAutoReconnectPaused: Bool = false,
+        retryPolicy: ShareRetryPolicy = .default
     ) {
         self.id = id
         self.displayName = displayName
@@ -57,6 +223,8 @@ nonisolated struct ShareConfig: Identifiable, Codable, Hashable, Sendable {
         self.username = username
         self.isGuestOrAnonymous = isGuestOrAnonymous
         self.wifiSSIDFilter = wifiSSIDFilter
+        self.isAutoReconnectPaused = isAutoReconnectPaused
+        self.retryPolicy = retryPolicy
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -70,6 +238,8 @@ nonisolated struct ShareConfig: Identifiable, Codable, Hashable, Sendable {
         case username
         case isGuestOrAnonymous
         case wifiSSIDFilter
+        case isAutoReconnectPaused
+        case retryPolicy
     }
 
     init(from decoder: Decoder) throws {
@@ -89,6 +259,8 @@ nonisolated struct ShareConfig: Identifiable, Codable, Hashable, Sendable {
         username = try container.decodeIfPresent(String.self, forKey: .username) ?? ""
         isGuestOrAnonymous = try container.decodeIfPresent(Bool.self, forKey: .isGuestOrAnonymous) ?? false
         wifiSSIDFilter = try container.decodeIfPresent(String.self, forKey: .wifiSSIDFilter)
+        isAutoReconnectPaused = try container.decodeIfPresent(Bool.self, forKey: .isAutoReconnectPaused) ?? false
+        retryPolicy = try container.decodeIfPresent(ShareRetryPolicy.self, forKey: .retryPolicy) ?? .default
     }
 
     func encode(to encoder: Encoder) throws {
@@ -103,6 +275,8 @@ nonisolated struct ShareConfig: Identifiable, Codable, Hashable, Sendable {
         try container.encode(username, forKey: .username)
         try container.encode(isGuestOrAnonymous, forKey: .isGuestOrAnonymous)
         try container.encodeIfPresent(wifiSSIDFilter, forKey: .wifiSSIDFilter)
+        try container.encode(isAutoReconnectPaused, forKey: .isAutoReconnectPaused)
+        try container.encode(retryPolicy, forKey: .retryPolicy)
     }
 
     /// Clean hostname/IP without scheme, credentials, path, or `:port` suffix.
