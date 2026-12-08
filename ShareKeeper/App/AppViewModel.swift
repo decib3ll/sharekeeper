@@ -214,6 +214,62 @@ final class AppViewModel {
         await engine.clearLogs()
     }
 
+    // MARK: - Configuration Import & Export
+
+    func countSharesWithSavedCredentials() async -> Result<ConfigurationCredentialSummary, ConfigurationTransferError> {
+        await engine.countSharesWithSavedCredentials()
+    }
+
+    func makeConfigurationExport(
+        includePreferences: Bool = true,
+        includeCredentials: Bool,
+        passphrase: String?
+    ) async -> Result<ConfigurationExportOutput, ConfigurationTransferError> {
+        await engine.makeConfigurationExport(
+            includePreferences: includePreferences,
+            includeCredentials: includeCredentials,
+            passphrase: passphrase
+        )
+    }
+
+    func exportConfiguration(
+        to url: URL,
+        includePreferences: Bool = true,
+        includeCredentials: Bool,
+        passphrase: String?
+    ) async -> Result<ConfigurationExportOutput, ConfigurationTransferError> {
+        await engine.exportConfiguration(
+            to: url,
+            includePreferences: includePreferences,
+            includeCredentials: includeCredentials,
+            passphrase: passphrase
+        )
+    }
+
+    func readConfigurationFile(at url: URL) async -> Result<Data, ConfigurationTransferError> {
+        await engine.readConfigurationFile(at: url)
+    }
+
+    func previewConfigurationImport(
+        data: Data,
+        passphrase: String?,
+        allowMissingDecryptedCredentials: Bool = false
+    ) async -> Result<ConfigurationImportPreview, ConfigurationTransferError> {
+        await engine.previewConfigurationImport(
+            data: data,
+            passphrase: passphrase,
+            allowMissingDecryptedCredentials: allowMissingDecryptedCredentials
+        )
+    }
+
+    func cancelConfigurationImportPreview(id previewID: UUID) async {
+        await engine.cancelConfigurationImportPreview(id: previewID)
+    }
+
+    func applyConfigurationImport(_ plan: ConfigurationImportPlan) async -> ConfigurationImportResult {
+        await engine.applyConfigurationImport(plan)
+    }
+
     func formattedLogsText() -> String {
         logs.map { entry in
             let proto = entry.protocolLabel.map { " [\($0)]" } ?? ""

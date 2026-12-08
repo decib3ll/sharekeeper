@@ -260,6 +260,59 @@ nonisolated enum ShareProtocol: String, CaseIterable, Identifiable, Codable, Has
         return nil
     }
 
+    /// Returns `true` when the raw host includes a malformed or out-of-range `:port` suffix.
+    static func hasInvalidInlinePort(in rawHost: String) -> Bool {
+        var cleaned = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefixes = [
+            "smb://",
+            "cifs://",
+            "ftp://",
+            "nfs://",
+            "https://",
+            "http://",
+            "//"
+        ]
+        for prefix in prefixes where cleaned.lowercased().hasPrefix(prefix) {
+            cleaned = String(cleaned.dropFirst(prefix.count))
+            break
+        }
+
+        if let slashIndex = cleaned.firstIndex(of: "/") {
+            cleaned = String(cleaned[..<slashIndex])
+        }
+
+        if let atIndex = cleaned.lastIndex(of: "@") {
+            cleaned = String(cleaned[cleaned.index(after: atIndex)...])
+        }
+
+        if cleaned.hasPrefix("[") {
+            guard let closeBracket = cleaned.firstIndex(of: "]") else {
+                return true
+            }
+            let remainder = cleaned[cleaned.index(after: closeBracket)...]
+            guard !remainder.isEmpty else {
+                return false
+            }
+            guard remainder.hasPrefix(":"),
+                  let parsed = UInt16(remainder.dropFirst()),
+                  parsed > 0 else {
+                return true
+            }
+            return false
+        }
+
+        let colonCount = cleaned.reduce(into: 0) { count, character in
+            if character == ":" { count += 1 }
+        }
+        if colonCount == 1, let colonIndex = cleaned.lastIndex(of: ":") {
+            let portText = cleaned[cleaned.index(after: colonIndex)...]
+            guard let parsed = UInt16(portText), parsed > 0 else {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Normalizes a share/export path while keeping nested subpaths intact.
     static func normalizeSharePathInput(_ rawPath: String) -> String {
         rawPath

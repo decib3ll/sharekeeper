@@ -284,6 +284,18 @@ nonisolated struct ShareConfig: Identifiable, Codable, Hashable, Sendable {
         ShareProtocol.normalizeHostInput(host)
     }
 
+    /// Copy safe for configuration transfer: strips URL schemes, embedded credentials,
+    /// paths, and inline ports from `host`, preserving an inline port as `portOverride`.
+    func sanitizedForTransfer() -> ShareConfig {
+        var copy = self
+        let inlinePort = ShareProtocol.extractInlinePort(from: host)
+        copy.host = normalizedHost
+        if copy.portOverride == nil, let inlinePort {
+            copy.portOverride = inlinePort
+        }
+        return copy
+    }
+
     /// Effective TCP port: explicit override, inline `:port`, or the protocol's default port.
     var effectivePort: UInt16 {
         if let portOverride, portOverride > 0 {

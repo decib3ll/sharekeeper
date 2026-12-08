@@ -26,6 +26,8 @@ extension MountEngine {
     // MARK: - Mutations
 
     func addOrUpdateShare(_ share: ShareConfig, password: String?) async -> ShareMutationResult {
+        await acquireConfigurationMutationLock()
+        defer { releaseConfigurationMutationLock() }
         await loadInitialStateIfNeeded()
 
         let candidateKeys = Set(share.destinationKeys)
@@ -172,6 +174,8 @@ extension MountEngine {
     }
 
     func deleteShare(id shareID: UUID) async -> ShareMutationResult {
+        await acquireConfigurationMutationLock()
+        defer { releaseConfigurationMutationLock() }
         await loadInitialStateIfNeeded()
         guard let existing = shares.first(where: { $0.id == shareID }) else {
             return .success
@@ -256,6 +260,8 @@ extension MountEngine {
         password: String?,
         adoptedMountPoint: URL
     ) async -> ShareMutationResult {
+        await acquireConfigurationMutationLock()
+        defer { releaseConfigurationMutationLock() }
         await loadInitialStateIfNeeded()
 
         if !share.isGuestOrAnonymous {

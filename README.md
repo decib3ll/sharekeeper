@@ -34,6 +34,7 @@
 | **Security** | Login Keychain credentials and optional guest/anonymous access |
 | **Interface** | Menu bar status, mount/unmount actions, Finder shortcuts, optional notifications |
 | **Startup** | Launch at Login through `SMAppService`, with no helper daemon |
+| **Portability** | Versioned JSON configuration import/export, with credentials excluded by default and optional passphrase-encrypted credentials |
 | **Logs** | Bounded 50-entry in-memory history |
 
 > **Note:** macOS mounts FTP volumes as read-only. SMB server-only URLs open the macOS share picker. Ports can be set in the Port field or inline in the host (`server:8443`).
@@ -118,6 +119,8 @@ ShareKeeper is a menu bar app with no Dock icon (`LSUIElement`). It is hardened 
 
 The menu bar popover shows each share's status and provides **Mount All**, **Settings**, and **Quit**, plus per-share mount/unmount and open-in-Finder actions. Each share also has controls to pause or resume automatic reconnect, retry immediately, and open its retry settings. Right-clicking a share in the popover or in **Settings → Shares** exposes the same actions.
 
+**Settings → General → Configuration** exports and imports share definitions and preferences as versioned JSON. Saved passwords are excluded by default. Encrypted credential export requires an explicit warning confirmation and a passphrase; imports validate the file first, show a migration checklist with per-share conflict and credential status, and can reuse matching Keychain items or prompt for passwords before anything is saved.
+
 | Event | Behavior |
 | :--- | :--- |
 | Watchdog | Checks shares every 15, 30, or 60 seconds (default 30). |
@@ -132,6 +135,7 @@ The menu bar popover shows each share's status and provides **Mount All**, **Set
 ## Privacy
 
 - Passwords live in the macOS Login Keychain, never in app files.
+- Configuration export excludes credentials by default. Optional encrypted exports use PBKDF2-HMAC-SHA256 and AES-256-GCM, require explicit confirmation, and never store the passphrase.
 - Share definitions and preferences are stored in `~/Library/Application Support/ShareKeeper/` as atomically written, `0600` JSON files. Corrupt files are quarantined rather than overwritten.
 - No telemetry or analytics. ShareKeeper only connects to servers you configure.
 - Location access is used only to read the current Wi-Fi SSID for network filters.

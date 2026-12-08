@@ -50,11 +50,11 @@
 - [ ] Track latency, mount age, retry count, and last successful connection
 - [ ] Warn before stale mounts become unusable
 - [ ] Surface server reachability separately from authentication errors
-- [ ] Add configuration import and export
-  - [ ] Exclude credentials by default
-  - [ ] Support explicitly confirmed encrypted credential export
-  - [ ] Prompt for credentials or matching Keychain items on import
-  - [ ] Add setup validation and migration checklist
+- [x] Add configuration import and export
+  - [x] Exclude credentials by default
+  - [x] Support explicitly confirmed encrypted credential export
+  - [x] Prompt for credentials or matching Keychain items on import
+  - [x] Add setup validation and migration checklist
 - [ ] Support multiple configuration profiles with user-tied Keychain credentials
 
 ## Rsync sync and backups

@@ -71,6 +71,10 @@
       "id": "5A162FBF30C7D94E009FEBA7",
       "product": "Products/ShareKeeperTests.xctest",
       "product-type": "bundle.unit-test",
+      "test-host-target": "ShareKeeper",
+      "dependencies": [
+        "ShareKeeper",
+      ],
       "build-phases": [
         "compile-sources",
         "frameworks",

@@ -14,6 +14,7 @@ actor MountEngine {
 
     let retryScheduler = RetryScheduler()
     let reconciliationGate = ReconciliationGate()
+    let transferProcessor = ConfigurationTransferProcessor()
 
     var shares: [ShareConfig] = []
     var statuses: [UUID: MountStatus] = [:]
@@ -29,6 +30,13 @@ actor MountEngine {
     var previouslyConnectedShareIDs: Set<UUID> = []
     /// Per-share, per-pathKey (`ShareConfig.pathKey(for:)`) active mount points.
     var trackedMountPoints: [UUID: [String: URL]] = [:]
+    /// Transient decrypted import credentials indexed by `ConfigurationImportPreview.previewID`.
+    var pendingDecryptedImportCredentials: [UUID: [UUID: String]] = [:]
+    /// Preview IDs issued by this engine that may still be applied.
+    var activeImportPreviewIDs: Set<UUID> = []
+    /// Serializes share/preference mutations so an import cannot overwrite a
+    /// concurrent edit or settings change.
+    var isConfigurationMutationInProgress = false
 
     var hasLoadedInitialState = false
     var initialStateTask: Task<Void, Never>?
@@ -201,6 +209,8 @@ actor MountEngine {
     // MARK: - Preferences
 
     func updateWatchdogInterval(_ interval: WatchdogInterval) async {
+        await acquireConfigurationMutationLock()
+        defer { releaseConfigurationMutationLock() }
         await loadInitialStateIfNeeded()
         guard preferences.watchdogInterval != interval else { return }
 
@@ -230,6 +240,8 @@ actor MountEngine {
     }
 
     func updateNotificationPreferences(_ newPreferences: NotificationPreferences) async -> NotificationPreferences {
+        await acquireConfigurationMutationLock()
+        defer { releaseConfigurationMutationLock() }
         await loadInitialStateIfNeeded()
 
         var resolved = newPreferences
@@ -345,6 +357,8 @@ actor MountEngine {
 
     @discardableResult
     func setAutoReconnectPaused(_ paused: Bool, for shareID: UUID) async -> ShareMutationResult {
+        await acquireConfigurationMutationLock()
+        defer { releaseConfigurationMutationLock() }
         await loadInitialStateIfNeeded()
         guard let index = shares.firstIndex(where: { $0.id == shareID }) else {
             return .success
@@ -472,6 +486,20 @@ actor MountEngine {
     }
 
     // MARK: - Persistence & Helpers
+
+    /// Acquires the configuration mutation lock. Actor reentrancy means callers
+    /// must hold this across persistence awaits so concurrent edits cannot race
+    /// an import or silently overwrite newer state.
+    func acquireConfigurationMutationLock() async {
+        while isConfigurationMutationInProgress {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        isConfigurationMutationInProgress = true
+    }
+
+    func releaseConfigurationMutationLock() {
+        isConfigurationMutationInProgress = false
+    }
 
     /// Returns a user-facing error message, or `nil` on success.
     func persistShares(_ newShares: [ShareConfig]) async -> String? {

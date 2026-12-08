@@ -1,11 +1,13 @@
 import AppKit
 import ServiceManagement
+import UniformTypeIdentifiers
 
-/// General preferences covering Launch at Login, background watchdog interval, network status, and app metadata.
+/// General preferences covering Launch at Login, background watchdog interval, configuration import/export, and app metadata.
 @MainActor
 final class GeneralSettingsViewController: NSViewController {
     private let viewModel: AppViewModel
     private var observerID: UUID?
+    private var activeTransferTask: Task<Void, Never>?
 
     private let developerURL = URL(string: "https://codeberg.org/bell")
 
@@ -23,6 +25,34 @@ final class GeneralSettingsViewController: NSViewController {
     private let networkSummaryLabel = AppKitUI.makeLabel("", singleLine: true)
     private let mountAllButton = NSButton(title: String(localized: "Mount All"), target: nil, action: nil)
 
+    private var configurationSection: SettingsSectionView?
+    private let exportConfigButton = NSButton(title: String(localized: "Export Configuration…"), target: nil, action: nil)
+    private let importConfigButton = NSButton(title: String(localized: "Import Configuration…"), target: nil, action: nil)
+    private let transferSpinner = NSProgressIndicator()
+    private let transferProgressLabel = AppKitUI.makeLabel(
+        "",
+        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        color: .secondaryLabelColor,
+        singleLine: true
+    )
+    private var transferBannerRow: NSView?
+    private let transferBannerIcon = NSImageView()
+    private let transferBannerLabel = AppKitUI.makeLabel(
+        "",
+        font: .systemFont(ofSize: NSFont.smallSystemFontSize)
+    )
+    private let transferBannerDismissButton = NSButton(title: String(localized: "Dismiss"), target: nil, action: nil)
+
+    private enum BannerTone {
+        case success
+        case warning
+        case error
+    }
+
+    private var isTransferInProgress = false
+    private var transferStatusText: String?
+    private var transferBannerMessage: (text: String, tone: BannerTone)?
+
     init(viewModel: AppViewModel) {
         self.viewModel = viewModel
         super.init(nibName: nil, bundle: nil)
@@ -34,6 +64,7 @@ final class GeneralSettingsViewController: NSViewController {
     }
 
     deinit {
+        activeTransferTask?.cancel()
         if let observerID {
             let vm = viewModel
             Task { @MainActor in
@@ -71,13 +102,15 @@ final class GeneralSettingsViewController: NSViewController {
 
         let startupSection = makeStartupSection()
         let watchdogSection = makeWatchdogSection()
+        let configurationSection = makeConfigurationSection()
         let aboutSection = makeAboutSection()
 
         contentStack.addArrangedSubview(startupSection)
         contentStack.addArrangedSubview(watchdogSection)
+        contentStack.addArrangedSubview(configurationSection)
         contentStack.addArrangedSubview(aboutSection)
 
-        for section in [startupSection, watchdogSection, aboutSection] {
+        for section in [startupSection, watchdogSection, configurationSection, aboutSection] {
             section.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
         }
 
@@ -95,6 +128,17 @@ final class GeneralSettingsViewController: NSViewController {
     override func viewWillAppear() {
         super.viewWillAppear()
         refreshLaunchAtLoginStatus()
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        activeTransferTask?.cancel()
+        activeTransferTask = nil
+        if isTransferInProgress {
+            isTransferInProgress = false
+            transferStatusText = nil
+            render()
+        }
     }
 
     private func makeStartupSection() -> SettingsSectionView {
@@ -205,6 +249,95 @@ final class GeneralSettingsViewController: NSViewController {
         return section
     }
 
+    private func makeConfigurationSection() -> SettingsSectionView {
+        let section = SettingsSectionView(title: String(localized: "Configuration"))
+
+        exportConfigButton.bezelStyle = .rounded
+        exportConfigButton.target = self
+        exportConfigButton.action = #selector(exportClicked)
+        exportConfigButton.setAccessibilityLabel(String(localized: "Export configuration"))
+        exportConfigButton.translatesAutoresizingMaskIntoConstraints = false
+
+        importConfigButton.bezelStyle = .rounded
+        importConfigButton.target = self
+        importConfigButton.action = #selector(importClicked)
+        importConfigButton.setAccessibilityLabel(String(localized: "Import configuration"))
+        importConfigButton.translatesAutoresizingMaskIntoConstraints = false
+
+        transferSpinner.style = .spinning
+        transferSpinner.controlSize = .small
+        transferSpinner.isDisplayedWhenStopped = false
+        transferSpinner.translatesAutoresizingMaskIntoConstraints = false
+
+        let controlsRow = NSView()
+        controlsRow.addSubview(exportConfigButton)
+        controlsRow.addSubview(importConfigButton)
+        controlsRow.addSubview(transferSpinner)
+        controlsRow.addSubview(transferProgressLabel)
+
+        NSLayoutConstraint.activate([
+            exportConfigButton.leadingAnchor.constraint(equalTo: controlsRow.leadingAnchor),
+            exportConfigButton.topAnchor.constraint(equalTo: controlsRow.topAnchor),
+            exportConfigButton.bottomAnchor.constraint(equalTo: controlsRow.bottomAnchor),
+
+            importConfigButton.leadingAnchor.constraint(equalTo: exportConfigButton.trailingAnchor, constant: 8),
+            importConfigButton.centerYAnchor.constraint(equalTo: exportConfigButton.centerYAnchor),
+
+            transferSpinner.leadingAnchor.constraint(equalTo: importConfigButton.trailingAnchor, constant: 12),
+            transferSpinner.centerYAnchor.constraint(equalTo: exportConfigButton.centerYAnchor),
+
+            transferProgressLabel.leadingAnchor.constraint(equalTo: transferSpinner.trailingAnchor, constant: 6),
+            transferProgressLabel.centerYAnchor.constraint(equalTo: exportConfigButton.centerYAnchor),
+            transferProgressLabel.trailingAnchor.constraint(lessThanOrEqualTo: controlsRow.trailingAnchor)
+        ])
+        section.addRow(controlsRow)
+
+        let caption = AppKitUI.makeLabel(
+            String(localized: "Export or import share definitions and preferences as JSON. Saved passwords are excluded by default unless you choose encrypted export."),
+            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            color: .secondaryLabelColor
+        )
+        section.addRow(caption)
+
+        transferBannerIcon.translatesAutoresizingMaskIntoConstraints = false
+        transferBannerIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+        transferBannerDismissButton.bezelStyle = .rounded
+        transferBannerDismissButton.controlSize = .small
+        transferBannerDismissButton.target = self
+        transferBannerDismissButton.action = #selector(dismissTransferBannerClicked)
+        transferBannerDismissButton.setAccessibilityLabel(String(localized: "Dismiss configuration status message"))
+        transferBannerDismissButton.translatesAutoresizingMaskIntoConstraints = false
+        transferBannerDismissButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        let bannerContainer = NSView()
+        bannerContainer.addSubview(transferBannerIcon)
+        bannerContainer.addSubview(transferBannerLabel)
+        bannerContainer.addSubview(transferBannerDismissButton)
+
+        NSLayoutConstraint.activate([
+            transferBannerIcon.leadingAnchor.constraint(equalTo: bannerContainer.leadingAnchor),
+            transferBannerIcon.topAnchor.constraint(equalTo: bannerContainer.topAnchor, constant: 2),
+            transferBannerIcon.widthAnchor.constraint(equalToConstant: 14),
+            transferBannerIcon.heightAnchor.constraint(equalToConstant: 14),
+
+            transferBannerLabel.leadingAnchor.constraint(equalTo: transferBannerIcon.trailingAnchor, constant: 6),
+            transferBannerLabel.topAnchor.constraint(equalTo: bannerContainer.topAnchor),
+            transferBannerLabel.bottomAnchor.constraint(equalTo: bannerContainer.bottomAnchor),
+            transferBannerLabel.trailingAnchor.constraint(lessThanOrEqualTo: transferBannerDismissButton.leadingAnchor, constant: -10),
+
+            transferBannerDismissButton.trailingAnchor.constraint(equalTo: bannerContainer.trailingAnchor),
+            transferBannerDismissButton.centerYAnchor.constraint(equalTo: bannerContainer.centerYAnchor)
+        ])
+
+        let addedBanner = section.addRow(bannerContainer)
+        transferBannerRow = addedBanner
+        section.setRow(addedBanner, hidden: true)
+
+        configurationSection = section
+        return section
+    }
+
     private func makeAboutSection() -> SettingsSectionView {
         let section = SettingsSectionView(title: String(localized: "About"))
 
@@ -249,6 +382,45 @@ final class GeneralSettingsViewController: NSViewController {
         }
         networkSummaryLabel.stringValue = viewModel.networkSummary
         mountAllButton.isEnabled = !viewModel.isCheckingAll && !viewModel.shares.isEmpty
+
+        let hasAttachedSheet = view.window?.attachedSheet != nil
+        let transferControlsEnabled = !isTransferInProgress && !hasAttachedSheet
+        exportConfigButton.isEnabled = transferControlsEnabled
+        importConfigButton.isEnabled = transferControlsEnabled
+
+        if isTransferInProgress {
+            transferSpinner.startAnimation(nil)
+            transferProgressLabel.stringValue = transferStatusText ?? ""
+            transferProgressLabel.isHidden = false
+        } else {
+            transferSpinner.stopAnimation(nil)
+            transferProgressLabel.stringValue = ""
+            transferProgressLabel.isHidden = true
+        }
+
+        if let banner = transferBannerMessage {
+            let symbolName: String
+            let tintColor: NSColor
+            switch banner.tone {
+            case .success:
+                symbolName = "checkmark.circle.fill"
+                tintColor = .statusSuccess
+            case .warning:
+                symbolName = "exclamationmark.triangle.fill"
+                tintColor = .statusWarning
+            case .error:
+                symbolName = "xmark.octagon.fill"
+                tintColor = .statusError
+            }
+            transferBannerIcon.image = AppKitUI.makeSymbolImage(named: symbolName, pointSize: 13)
+            transferBannerIcon.contentTintColor = tintColor
+            transferBannerLabel.stringValue = banner.text
+            transferBannerLabel.textColor = tintColor
+            configurationSection?.setRow(transferBannerRow, hidden: false)
+        } else {
+            transferBannerLabel.stringValue = ""
+            configurationSection?.setRow(transferBannerRow, hidden: true)
+        }
     }
 
     private func refreshLaunchAtLoginStatus() {
@@ -298,5 +470,312 @@ final class GeneralSettingsViewController: NSViewController {
         if let developerURL {
             NSWorkspace.shared.open(developerURL)
         }
+    }
+
+    // MARK: - Configuration Import / Export
+
+    @objc private func dismissTransferBannerClicked() {
+        transferBannerMessage = nil
+        render()
+    }
+
+    @objc private func exportClicked() {
+        guard !isTransferInProgress, view.window?.attachedSheet == nil else { return }
+
+        weak var sheetRef: ConfigurationExportViewController?
+        let sheet = ConfigurationExportViewController(
+            viewModel: viewModel,
+            onConfirmed: { [weak self] includePreferences, includeCredentials, passphrase in
+                guard let self else { return }
+                if let sheetRef {
+                    self.dismiss(sheetRef)
+                }
+                self.activeTransferTask?.cancel()
+                self.activeTransferTask = Task { [weak self] in
+                    guard let self else { return }
+                    await self.waitForAttachedSheetToClose()
+                    guard !Task.isCancelled else { return }
+                    self.presentSavePanel(
+                        includePreferences: includePreferences,
+                        includeCredentials: includeCredentials,
+                        passphrase: passphrase
+                    )
+                }
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                if let sheetRef {
+                    self.dismiss(sheetRef)
+                }
+                self.scheduleRenderAfterSheetDismissal()
+            }
+        )
+        sheetRef = sheet
+        presentAsSheet(sheet)
+        render()
+    }
+
+    private func presentSavePanel(
+        includePreferences: Bool,
+        includeCredentials: Bool,
+        passphrase: String?
+    ) {
+        let panel = NSSavePanel()
+        panel.title = String(localized: "Export ShareKeeper Configuration")
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = Self.defaultExportFilename()
+
+        let handleSelection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else { return }
+            guard response == .OK, let url = panel.url else {
+                self.render()
+                return
+            }
+
+            self.isTransferInProgress = true
+            self.transferStatusText = includeCredentials
+                ? String(localized: "Encrypting and exporting configuration…")
+                : String(localized: "Exporting configuration…")
+            self.transferBannerMessage = nil
+            self.render()
+
+            self.activeTransferTask?.cancel()
+            self.activeTransferTask = Task { [weak self] in
+                guard let self else { return }
+                let result = await self.viewModel.exportConfiguration(
+                    to: url,
+                    includePreferences: includePreferences,
+                    includeCredentials: includeCredentials,
+                    passphrase: passphrase
+                )
+                guard !Task.isCancelled else { return }
+                self.isTransferInProgress = false
+                self.transferStatusText = nil
+
+                switch result {
+                case let .success(output):
+                    if includeCredentials {
+                        if output.skippedCredentialCount > 0 {
+                            self.showTransferBanner(
+                                String(
+                                    localized: "Exported \(output.shareCount) share(s) with encrypted credentials (\(output.skippedCredentialCount) share(s) without saved passwords skipped)."
+                                ),
+                                tone: .warning
+                            )
+                        } else {
+                            self.showTransferBanner(
+                                String(
+                                    localized: "Exported \(output.shareCount) share(s) with encrypted credentials."
+                                ),
+                                tone: .success
+                            )
+                        }
+                    } else {
+                        self.showTransferBanner(
+                            String(
+                                localized: "Exported \(output.shareCount) share(s) (credentials excluded)."
+                            ),
+                            tone: .success
+                        )
+                    }
+
+                case let .failure(error):
+                    self.showTransferBanner(error.localizedDescription, tone: .error)
+                }
+            }
+        }
+
+        if let window = view.window {
+            panel.beginSheetModal(for: window, completionHandler: handleSelection)
+            render()
+        } else {
+            let response = panel.runModal()
+            handleSelection(response)
+        }
+    }
+
+    @objc private func importClicked() {
+        guard !isTransferInProgress, view.window?.attachedSheet == nil else { return }
+
+        let panel = NSOpenPanel()
+        panel.title = String(localized: "Import ShareKeeper Configuration")
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+
+        let handleSelection: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else { return }
+            guard response == .OK, let url = panel.url else {
+                self.render()
+                return
+            }
+            self.beginImportRead(from: url)
+        }
+
+        if let window = view.window {
+            panel.beginSheetModal(for: window, completionHandler: handleSelection)
+            render()
+        } else {
+            let response = panel.runModal()
+            handleSelection(response)
+        }
+    }
+
+    private func beginImportRead(from url: URL) {
+        activeTransferTask?.cancel()
+        isTransferInProgress = true
+        transferStatusText = String(localized: "Reading configuration file…")
+        transferBannerMessage = nil
+        render()
+
+        activeTransferTask = Task { [weak self] in
+            guard let self else { return }
+            let readResult = await self.viewModel.readConfigurationFile(at: url)
+            guard !Task.isCancelled else { return }
+
+            let data: Data
+            switch readResult {
+            case let .success(loadedData):
+                data = loadedData
+            case let .failure(error):
+                self.isTransferInProgress = false
+                self.transferStatusText = nil
+                self.showTransferBanner(error.localizedDescription, tone: .error)
+                return
+            }
+
+            self.transferStatusText = String(localized: "Validating configuration…")
+            self.render()
+
+            let previewResult = await self.viewModel.previewConfigurationImport(
+                data: data,
+                passphrase: nil,
+                allowMissingDecryptedCredentials: false
+            )
+            if Task.isCancelled {
+                if case let .success(preview) = previewResult {
+                    await self.viewModel.cancelConfigurationImportPreview(id: preview.previewID)
+                }
+                return
+            }
+
+            self.isTransferInProgress = false
+            self.transferStatusText = nil
+            self.render()
+
+            switch previewResult {
+            case let .success(preview):
+                self.presentImportPreviewSheet(preview)
+
+            case .failure(.passphraseRequired):
+                self.presentPassphraseSheet(for: data)
+
+            case let .failure(error):
+                self.showTransferBanner(error.localizedDescription, tone: .error)
+            }
+        }
+    }
+
+    private func presentPassphraseSheet(for configurationData: Data) {
+        weak var sheetRef: ConfigurationPassphraseViewController?
+        let sheet = ConfigurationPassphraseViewController(
+            viewModel: viewModel,
+            configurationData: configurationData,
+            onPreviewReady: { [weak self, viewModel] preview in
+                guard let self else {
+                    Task { @MainActor in
+                        await viewModel.cancelConfigurationImportPreview(id: preview.previewID)
+                    }
+                    return
+                }
+                if let sheetRef {
+                    self.dismiss(sheetRef)
+                }
+                self.activeTransferTask?.cancel()
+                self.activeTransferTask = Task { [weak self] in
+                    guard let self else { return }
+                    await self.waitForAttachedSheetToClose()
+                    if Task.isCancelled {
+                        await self.viewModel.cancelConfigurationImportPreview(id: preview.previewID)
+                        return
+                    }
+                    self.presentImportPreviewSheet(preview)
+                }
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                if let sheetRef {
+                    self.dismiss(sheetRef)
+                }
+                self.scheduleRenderAfterSheetDismissal()
+            }
+        )
+        sheetRef = sheet
+        presentAsSheet(sheet)
+        render()
+    }
+
+    private func presentImportPreviewSheet(_ preview: ConfigurationImportPreview) {
+        weak var sheetRef: ConfigurationImportViewController?
+        let sheet = ConfigurationImportViewController(
+            viewModel: viewModel,
+            preview: preview,
+            onCompleted: { [weak self] result in
+                guard let self else { return }
+                if let sheetRef {
+                    self.dismiss(sheetRef)
+                }
+                if !result.warnings.isEmpty {
+                    let message = "\(result.summaryMessage) \(result.warnings[0])"
+                    self.showTransferBanner(message, tone: .warning)
+                } else {
+                    self.showTransferBanner(result.summaryMessage, tone: .success)
+                }
+                self.scheduleRenderAfterSheetDismissal()
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                if let sheetRef {
+                    self.dismiss(sheetRef)
+                }
+                self.scheduleRenderAfterSheetDismissal()
+            }
+        )
+        sheetRef = sheet
+        presentAsSheet(sheet)
+        render()
+    }
+
+    private func showTransferBanner(_ text: String, tone: BannerTone) {
+        transferBannerMessage = (text: text, tone: tone)
+        render()
+    }
+
+    private func scheduleRenderAfterSheetDismissal() {
+        activeTransferTask?.cancel()
+        activeTransferTask = Task { [weak self] in
+            guard let self else { return }
+            await self.waitForAttachedSheetToClose()
+            guard !Task.isCancelled else { return }
+            self.render()
+        }
+    }
+
+    private func waitForAttachedSheetToClose() async {
+        while view.window?.attachedSheet != nil && !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+    }
+
+    private static func defaultExportFilename() -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let dateString = formatter.string(from: Date())
+        return "ShareKeeper-Configuration-\(dateString).json"
     }
 }
