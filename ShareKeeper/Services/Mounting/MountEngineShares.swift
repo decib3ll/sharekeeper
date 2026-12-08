@@ -175,9 +175,170 @@ extension MountEngine {
         return .success
     }
 
+    // MARK: - Adoption
+
+    func discoverActiveMountCandidates() async -> [ActiveMountCandidate] {
+        await loadInitialStateIfNeeded()
+        let mountedVolumes = await mounter.discoverMountedNetworkVolumes()
+        return ActiveMountInspector.inspect(
+            volumes: mountedVolumes,
+            existingShares: shares,
+            trackedMountPoints: trackedMountPoints,
+            mounter: mounter
+        )
+    }
+
+    func isMountStillActive(at mountPoint: URL, protocolType: ShareProtocol? = nil) async -> Bool {
+        let standardizedTarget = mountPoint.standardizedFileURL
+        let mountedVolumes = await mounter.discoverMountedNetworkVolumes()
+        return mountedVolumes.contains { volume in
+            guard volume.url.standardizedFileURL == standardizedTarget else {
+                return false
+            }
+            if let protocolType {
+                return volume.matchesProtocol(protocolType)
+            }
+            return true
+        }
+    }
+
+    func adoptShare(
+        _ share: ShareConfig,
+        password: String?,
+        adoptedMountPoint: URL
+    ) async -> ShareMutationResult {
+        await loadInitialStateIfNeeded()
+
+        if !share.isGuestOrAnonymous {
+            guard let password, !password.isEmpty else {
+                return .passwordRequired
+            }
+        }
+
+        let standardizedMountPoint = adoptedMountPoint.standardizedFileURL
+        let mountedVolumes = await mounter.discoverMountedNetworkVolumes()
+        let activeVolume = mountedVolumes.first { volume in
+            volume.url.standardizedFileURL == standardizedMountPoint
+                && volume.matchesProtocol(share.protocolType)
+        }
+
+        if let duplicate = findDuplicateShare(
+            for: share,
+            adoptedMountPoint: standardizedMountPoint,
+            activeVolume: activeVolume
+        ) {
+            appendLog(
+                shareName: share.effectiveDisplayName,
+                protocolLabel: share.protocolType.shortBadge,
+                level: .warning,
+                message: String(localized: "Rejected duplicate destination already used by \(duplicate.effectiveDisplayName).")
+            )
+            return .duplicate(existingDisplayName: duplicate.effectiveDisplayName)
+        }
+
+        var didSavePassword = false
+        do {
+            if share.isGuestOrAnonymous {
+                try keychain.deletePassword(for: share.id)
+            } else if let password, !password.isEmpty {
+                try keychain.savePassword(password, for: share.id)
+                didSavePassword = true
+            }
+        } catch {
+            appendLog(
+                shareName: share.effectiveDisplayName,
+                protocolLabel: share.protocolType.shortBadge,
+                level: .error,
+                message: String(localized: "Keychain save failed: \(error.localizedDescription)")
+            )
+            return .credentialFailure(error.localizedDescription)
+        }
+
+        var updatedShares = shares
+        updatedShares.append(share)
+
+        if let error = await persistShares(updatedShares) {
+            if didSavePassword {
+                try? keychain.deletePassword(for: share.id)
+            }
+            return .persistenceFailure(error)
+        }
+
+        shares = updatedShares
+        await resetBackoff(for: share.id)
+        manuallyUnmountedShareIDs.remove(share.id)
+        sharesPendingRecoveryAlert.remove(share.id)
+
+        if let activeVolume {
+            let resolvedMountPoint = activeVolume.url.standardizedFileURL
+            previouslyConnectedShareIDs.insert(share.id)
+            trackedMountPoints[share.id] = resolvedMountPoint
+            statuses[share.id] = .connected(mountPoint: resolvedMountPoint)
+
+            appendLog(
+                shareName: share.effectiveDisplayName,
+                protocolLabel: share.protocolType.shortBadge,
+                level: .success,
+                message: String(localized: "Adopted active mount at \(resolvedMountPoint.path).")
+            )
+            publishSnapshot()
+            return .success
+        }
+
+        trackedMountPoints.removeValue(forKey: share.id)
+        statuses[share.id] = .notMounted
+        appendLog(
+            shareName: share.effectiveDisplayName,
+            protocolLabel: share.protocolType.shortBadge,
+            level: .info,
+            message: String(localized: "Adopted share configuration; previous mount at \(standardizedMountPoint.path) is no longer active and will be reconnected.")
+        )
+        publishSnapshot()
+
+        await reconcileAndMount(forceRetry: true)
+        return .success
+    }
+
+    private func findDuplicateShare(
+        for share: ShareConfig,
+        adoptedMountPoint: URL,
+        activeVolume: MountedVolumeInfo?
+    ) -> ShareConfig? {
+        if let keyMatch = shares.first(where: {
+            $0.id != share.id && $0.destinationKey == share.destinationKey
+        }) {
+            return keyMatch
+        }
+
+        if let trackedMatch = shares.first(where: {
+            $0.id != share.id && trackedMountPoints[$0.id]?.standardizedFileURL == adoptedMountPoint
+        }) {
+            return trackedMatch
+        }
+
+        if let activeVolume,
+           let volumeMatch = shares.first(where: {
+               $0.id != share.id
+                   && !$0.isServerRoot
+                   && mounter.matchingVolume(
+                       for: $0,
+                       trackedMountPoint: trackedMountPoints[$0.id],
+                       among: [activeVolume]
+                   ) != nil
+           }) {
+            return volumeMatch
+        }
+
+        return nil
+    }
+
     // MARK: - Connection Testing
 
-    func testConnection(for share: ShareConfig, password: String) async -> ConnectionTestResult {
+    func testConnection(
+        for share: ShareConfig,
+        password: String,
+        trackedMountPointOverride: URL? = nil
+    ) async -> ConnectionTestResult {
         guard let mountURL = share.mountURL else {
             return ConnectionTestResult(
                 success: false,
@@ -224,7 +385,7 @@ extension MountEngine {
         let previouslyMounted = await mounter.discoverMountedNetworkVolumes()
         if let existing = mounter.matchingVolume(
             for: share,
-            trackedMountPoint: trackedMountPoints[share.id],
+            trackedMountPoint: trackedMountPointOverride ?? trackedMountPoints[share.id],
             among: previouslyMounted
         ) {
             let responsive = await mounter.isMountResponsive(at: existing.url, timeoutSeconds: 2.0)
@@ -232,6 +393,12 @@ extension MountEngine {
                 return ConnectionTestResult(
                     success: true,
                     message: String(localized: "Reachable and already mounted cleanly at \(existing.url.path).")
+                )
+            }
+            if trackedMountPointOverride != nil {
+                return ConnectionTestResult(
+                    success: false,
+                    message: String(localized: "Server is reachable, but the active mount at \(existing.url.path) did not respond.")
                 )
             }
         }

@@ -7,6 +7,8 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private let viewModel: AppViewModel
     private var originalShare: ShareConfig
     private let isNewShare: Bool
+    private let adoptionMountPoint: URL?
+    private let adoptedUsesAppleIDAuth: Bool
     private let onSaved: (UUID) -> Void
     private let onCancelNew: (() -> Void)?
 
@@ -15,9 +17,12 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private var ssidTask: Task<Void, Never>?
     private var testTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
+    private var mountCheckTask: Task<Void, Never>?
+    private var mountMonitorTask: Task<Void, Never>?
 
     private var draft: ShareConfig
     private var previousProtocol: ShareProtocol
+    private var isAdoptedMountDisconnected = false
     private var loadedPassword = ""
     private var passwordLoadError: String?
     private var saveError: String?
@@ -31,6 +36,11 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private var lastDestinationKey: String
 
     // Controls
+    private var adoptionSection: SettingsSectionView?
+    private let adoptionIcon = NSImageView()
+    private let adoptionTitleLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold), singleLine: true)
+    private let adoptionDetailLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+
     private var connectionSection: SettingsSectionView?
     private var credentialsSection: SettingsSectionView?
     private let displayNameField = NSTextField()
@@ -53,6 +63,12 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     )
 
     private let guestSwitch = NSSwitch()
+    private var appleIDNoteRow: NSView?
+    private let appleIDNoteLabel = AppKitUI.makeLabel(
+        String(localized: "Mounted with Apple ID authentication. Enter a Registered User username and password for automatic reconnect, or enable Guest / Anonymous Access."),
+        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        color: .secondaryLabelColor
+    )
     private var usernameRow: NSView?
     private let usernameField = NSTextField()
     private var passwordRow: NSView?
@@ -80,12 +96,16 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         viewModel: AppViewModel,
         share: ShareConfig,
         isNewShare: Bool,
+        adoptionMountPoint: URL? = nil,
+        adoptedUsesAppleIDAuth: Bool = false,
         onSaved: @escaping (UUID) -> Void,
         onCancelNew: (() -> Void)?
     ) {
         self.viewModel = viewModel
         self.originalShare = share
         self.isNewShare = isNewShare
+        self.adoptionMountPoint = adoptionMountPoint?.standardizedFileURL
+        self.adoptedUsesAppleIDAuth = adoptedUsesAppleIDAuth
         self.onSaved = onSaved
         self.onCancelNew = onCancelNew
         self.draft = share
@@ -105,6 +125,8 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         ssidTask?.cancel()
         testTask?.cancel()
         saveTask?.cancel()
+        mountCheckTask?.cancel()
+        mountMonitorTask?.cancel()
         if let observerID {
             let vm = viewModel
             Task { @MainActor in
@@ -144,14 +166,22 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             sectionsStack.bottomAnchor.constraint(equalTo: documentView.bottomAnchor, constant: -18)
         ])
 
+        var sections: [SettingsSectionView] = []
+        if isAdopting {
+            let adoptionBanner = makeAdoptionSection()
+            sections.append(adoptionBanner)
+            sectionsStack.addArrangedSubview(adoptionBanner)
+        }
+
         let connectionSection = makeConnectionSection()
         let credentialsSection = makeCredentialsSection()
         let networkSection = makeNetworkSection()
+        sections.append(contentsOf: [connectionSection, credentialsSection, networkSection])
 
         sectionsStack.addArrangedSubview(connectionSection)
         sectionsStack.addArrangedSubview(credentialsSection)
         sectionsStack.addArrangedSubview(networkSection)
-        for section in [connectionSection, credentialsSection, networkSection] {
+        for section in sections {
             section.widthAnchor.constraint(equalTo: sectionsStack.widthAnchor).isActive = true
         }
 
@@ -207,6 +237,38 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     }
 
     // MARK: - Section Builders
+
+    private func makeAdoptionSection() -> SettingsSectionView {
+        let section = SettingsSectionView()
+        adoptionSection = section
+
+        adoptionIcon.translatesAutoresizingMaskIntoConstraints = false
+        adoptionIcon.setContentHuggingPriority(.required, for: .horizontal)
+
+        let textStack = NSStackView(views: [adoptionTitleLabel, adoptionDetailLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 3
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(adoptionIcon)
+        row.addSubview(textStack)
+        NSLayoutConstraint.activate([
+            adoptionIcon.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            adoptionIcon.topAnchor.constraint(equalTo: row.topAnchor, constant: 2),
+
+            textStack.leadingAnchor.constraint(equalTo: adoptionIcon.trailingAnchor, constant: 10),
+            textStack.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            textStack.topAnchor.constraint(equalTo: row.topAnchor),
+            textStack.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            adoptionDetailLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor)
+        ])
+
+        section.addRow(row)
+        return section
+    }
 
     private func makeConnectionSection() -> SettingsSectionView {
         let section = SettingsSectionView(title: String(localized: "Connection"))
@@ -286,6 +348,8 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         guestSwitch.target = self
         guestSwitch.action = #selector(guestToggled)
         section.addLabeledRow(title: String(localized: "Guest / Anonymous Access"), control: guestSwitch, maxLabelWidth: 180)
+
+        appleIDNoteRow = section.addRow(makeInfoRow(label: appleIDNoteLabel))
 
         configureTextField(usernameField, placeholder: String(localized: "Account username"), disableAutocorrect: true)
         usernameRow = section.addLabeledRow(title: String(localized: "Username"), control: makeExpandingFieldWrapper(usernameField), maxLabelWidth: 180)
@@ -517,8 +581,24 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         return nil
     }
 
-    private var isFormValid: Bool {
+    private var isAdopting: Bool {
+        adoptionMountPoint != nil
+    }
+
+    private var requiresPasswordForAdoption: Bool {
+        isAdopting && !builtDraft.isGuestOrAnonymous
+    }
+
+    private var isMissingRequiredPassword: Bool {
+        requiresPasswordForAdoption && passwordField.stringValue.isEmpty
+    }
+
+    private var canTestConnection: Bool {
         builtDraft.isValidConfiguration && portValidationMessage == nil
+    }
+
+    private var isFormValid: Bool {
+        canTestConnection && !isMissingRequiredPassword
     }
 
     private var hasUnsavedChanges: Bool {
@@ -526,6 +606,54 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             return true
         }
         return builtDraft != originalShare || passwordField.stringValue != loadedPassword
+    }
+
+    private func refreshAdoptedMountPresence(for mountPoint: URL) {
+        mountCheckTask?.cancel()
+        mountCheckTask = Task { [weak self] in
+            guard let self else { return }
+            let stillActive = await self.viewModel.isMountStillActive(at: mountPoint)
+            guard !Task.isCancelled else { return }
+            self.isAdoptedMountDisconnected = !stillActive
+            self.updateUIState()
+        }
+    }
+
+    private func observeAdoptedMountChanges(at mountPoint: URL) {
+        let standardizedTarget = mountPoint.standardizedFileURL
+        let center = NSWorkspace.shared.notificationCenter
+        mountMonitorTask = Task { [weak self] in
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { [weak self] in
+                    for await notification in center.notifications(named: NSWorkspace.didUnmountNotification) {
+                        guard !Task.isCancelled, let self else { break }
+                        let urlFromKey = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+                        let pathFallback = (notification.userInfo?["NSDevicePath"] as? String).map {
+                            URL(fileURLWithPath: $0)
+                        }
+                        if let unmountedURL = (urlFromKey ?? pathFallback)?.standardizedFileURL,
+                           unmountedURL == standardizedTarget {
+                            await MainActor.run {
+                                self.isAdoptedMountDisconnected = true
+                                self.updateUIState()
+                            }
+                        } else {
+                            await MainActor.run {
+                                self.refreshAdoptedMountPresence(for: standardizedTarget)
+                            }
+                        }
+                    }
+                }
+                group.addTask { [weak self] in
+                    for await _ in center.notifications(named: NSWorkspace.didMountNotification) {
+                        guard !Task.isCancelled, let self else { break }
+                        await MainActor.run {
+                            self.refreshAdoptedMountPresence(for: standardizedTarget)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func updateUIState() {
@@ -536,6 +664,24 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             lastDestinationKey = candidate.destinationKey
             testResult = nil
             saveError = nil
+        }
+
+        if let adoptionMountPoint {
+            if isAdoptedMountDisconnected {
+                adoptionIcon.image = AppKitUI.makeSymbolImage(named: "exclamationmark.triangle.fill", pointSize: 15)
+                adoptionIcon.contentTintColor = .statusWarning
+                adoptionTitleLabel.stringValue = String(localized: "Active Mount Disconnected")
+                adoptionDetailLabel.stringValue = String(
+                    localized: "The mount at \(adoptionMountPoint.path) is no longer mounted. You can still save these verified settings and ShareKeeper will reconnect it automatically."
+                )
+            } else {
+                adoptionIcon.image = AppKitUI.makeSymbolImage(named: "externaldrive.connected.to.line.below", pointSize: 15)
+                adoptionIcon.contentTintColor = .statusSuccess
+                adoptionTitleLabel.stringValue = String(localized: "Adopting Active Mount")
+                adoptionDetailLabel.stringValue = String(
+                    localized: "Mounted at \(adoptionMountPoint.path). Verify the detected connection details and enter required credentials below. ShareKeeper will adopt this share without interrupting the active connection."
+                )
+            }
         }
 
         // Connection section
@@ -569,6 +715,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
 
         // Credentials section
         let showAuthFields = !draft.isGuestOrAnonymous
+        credentialsSection?.setRow(appleIDNoteRow, hidden: !(adoptedUsesAppleIDAuth && showAuthFields))
         credentialsSection?.setRow(usernameRow, hidden: !showAuthFields)
         credentialsSection?.setRow(passwordRow, hidden: !showAuthFields)
 
@@ -582,6 +729,11 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             passwordSpinner.stopAnimation(nil)
             passwordStatusLabel.stringValue = passwordLoadError
             passwordStatusLabel.textColor = .statusError
+        } else if showAuthFields && isMissingRequiredPassword {
+            credentialsSection?.setRow(passwordStatusRow, hidden: false)
+            passwordSpinner.stopAnimation(nil)
+            passwordStatusLabel.stringValue = String(localized: "Enter a password or enable Guest / Anonymous Access before saving.")
+            passwordStatusLabel.textColor = .statusWarning
         } else {
             passwordSpinner.stopAnimation(nil)
             credentialsSection?.setRow(passwordStatusRow, hidden: true)
@@ -639,7 +791,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         testButton.title = isTesting
             ? String(localized: "Testing...")
             : String(localized: "Test Connection")
-        testButton.isEnabled = !isTesting && !isLoadingPassword && isFormValid
+        testButton.isEnabled = !isTesting && !isLoadingPassword && canTestConnection
 
         if onCancelNew != nil {
             secondaryButton.title = String(localized: "Cancel")
@@ -654,6 +806,8 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
 
         if isSaving {
             saveButton.title = String(localized: "Saving...")
+        } else if isAdopting {
+            saveButton.title = String(localized: "Adopt Share")
         } else {
             saveButton.title = isNewShare ? String(localized: "Add Share") : String(localized: "Save")
         }
@@ -667,9 +821,13 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     // MARK: - NSTextFieldDelegate
 
     func controlTextDidChange(_ obj: Notification) {
-        if let field = obj.object as? NSTextField, field === wifiSSIDField {
-            ssidNotice = nil
-            ssidPermissionDenied = false
+        if let field = obj.object as? NSTextField {
+            if field === wifiSSIDField {
+                ssidNotice = nil
+                ssidPermissionDenied = false
+            } else if field === passwordField {
+                saveError = nil
+            }
         }
         updateUIState()
     }
@@ -680,7 +838,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         let selectedIndex = protocolPopUp.indexOfSelectedItem
         guard ShareProtocol.allCases.indices.contains(selectedIndex) else { return }
         let newProto = ShareProtocol.allCases[selectedIndex]
-        if isNewShare && draft.isGuestOrAnonymous == previousProtocol.defaultGuestMode {
+        if isNewShare && !isAdopting && draft.isGuestOrAnonymous == previousProtocol.defaultGuestMode {
             draft.isGuestOrAnonymous = newProto.defaultGuestMode
             guestSwitch.state = draft.isGuestOrAnonymous ? .on : .off
         }
@@ -695,6 +853,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     }
 
     @objc private func guestToggled() {
+        saveError = nil
         updateUIState()
     }
 
@@ -739,10 +898,18 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         isTesting = true
         updateUIState()
 
+        let existingMountPoint = (adoptionMountPoint != nil && candidate.destinationKey == originalShare.destinationKey)
+            ? adoptionMountPoint
+            : nil
+
         testTask?.cancel()
         testTask = Task { [weak self] in
             guard let self else { return }
-            let result = await self.viewModel.testConnection(for: candidate, password: secret)
+            let result = await self.viewModel.testConnection(
+                for: candidate,
+                password: secret,
+                existingMountPoint: existingMountPoint
+            )
             guard !Task.isCancelled else { return }
             self.testResult = result
             self.isTesting = false
@@ -783,7 +950,16 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             guard let self else { return }
-            let result = await self.viewModel.addOrUpdateShare(candidate, password: passwordToSave)
+            let result: ShareMutationResult
+            if let adoptionMountPoint {
+                result = await self.viewModel.adoptShare(
+                    candidate,
+                    password: passwordToSave,
+                    adoptedMountPoint: adoptionMountPoint
+                )
+            } else {
+                result = await self.viewModel.addOrUpdateShare(candidate, password: passwordToSave)
+            }
             guard !Task.isCancelled else { return }
             self.isSaving = false
 
@@ -794,7 +970,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
                 self.passwordLoadError = nil
                 self.updateUIState()
                 self.onSaved(candidate.id)
-            case .duplicate, .credentialFailure, .persistenceFailure:
+            case .duplicate, .passwordRequired, .credentialFailure, .persistenceFailure:
                 self.saveError = result.errorMessage
                 self.updateUIState()
             }

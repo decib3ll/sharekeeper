@@ -5,6 +5,7 @@ import Foundation
 nonisolated enum ShareMutationResult: Equatable, Sendable {
     case success
     case duplicate(existingDisplayName: String)
+    case passwordRequired
     case credentialFailure(String)
     case persistenceFailure(String)
 
@@ -14,6 +15,8 @@ nonisolated enum ShareMutationResult: Equatable, Sendable {
             return nil
         case let .duplicate(existingDisplayName):
             return String(localized: "A share already uses this destination: “\(existingDisplayName)”.")
+        case .passwordRequired:
+            return String(localized: "Enter a password or enable Guest / Anonymous Access before saving.")
         case let .credentialFailure(message):
             return String(localized: "The password could not be saved: \(message)")
         case let .persistenceFailure(message):

@@ -15,7 +15,8 @@ nonisolated struct NetFSMounter: ShareMounting {
         .volumeURLForRemountingKey,
         .volumeMountFromLocationKey,
         .volumeTypeNameKey,
-        .volumeNameKey
+        .volumeNameKey,
+        .volumeIsLocalKey
     ]
 
     private static let volumeResourceKeySet = Set(volumeResourceKeys)
@@ -37,12 +38,16 @@ nonisolated struct NetFSMounter: ShareMounting {
 
             return urls.compactMap { url -> MountedVolumeInfo? in
                 let values = try? url.resourceValues(forKeys: Self.volumeResourceKeySet)
+                if values?.volumeIsLocal == true {
+                    return nil
+                }
                 let info = MountedVolumeInfo(
                     url: url.standardizedFileURL,
                     remountURL: values?.volumeURLForRemounting,
                     mountFromLocation: values?.volumeMountFromLocation,
                     volumeTypeName: values?.volumeTypeName,
-                    volumeName: values?.volumeName
+                    volumeName: values?.volumeName,
+                    isLocal: values?.volumeIsLocal
                 )
                 let isSupportedNetworkVolume = ShareProtocol.allCases.contains {
                     info.matchesProtocol($0)

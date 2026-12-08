@@ -1,39 +1,61 @@
 import Foundation
 
 /// Metadata describing an active mounted network volume discovered via `FileManager`.
-nonisolated struct MountedVolumeInfo: Sendable {
+nonisolated struct MountedVolumeInfo: Equatable, Hashable, Sendable {
     let url: URL
     let remountURL: URL?
     let mountFromLocation: String?
     let volumeTypeName: String?
     let volumeName: String?
+    let isLocal: Bool?
+
+    init(
+        url: URL,
+        remountURL: URL? = nil,
+        mountFromLocation: String? = nil,
+        volumeTypeName: String? = nil,
+        volumeName: String? = nil,
+        isLocal: Bool? = nil
+    ) {
+        self.url = url.standardizedFileURL
+        self.remountURL = remountURL
+        self.mountFromLocation = mountFromLocation
+        self.volumeTypeName = volumeTypeName
+        self.volumeName = volumeName
+        self.isLocal = isLocal
+    }
 
     /// Returns whether this mounted volume belongs to the requested protocol family.
     func matchesProtocol(_ protocolType: ShareProtocol) -> Bool {
-        let lowerType = volumeTypeName?.lowercased() ?? ""
+        if isLocal == true {
+            return false
+        }
+
+        let lowerType = volumeTypeName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let lowerScheme = remountURL?.scheme?.lowercased() ?? ""
         let lowerFrom = mountFromLocation?.lowercased() ?? ""
 
         switch protocolType {
         case .smb:
-            return lowerType.contains("smb")
-                || lowerScheme == "smb"
-                || lowerScheme == "cifs"
-                || lowerFrom.hasPrefix("//")
+            let typeMatches = lowerType.contains("smb") || lowerType.contains("cifs")
+            let allowsHeuristic = lowerType.isEmpty || typeMatches
+            return typeMatches
+                || (allowsHeuristic && (lowerScheme == "smb" || lowerScheme == "cifs" || lowerFrom.hasPrefix("//")))
         case .ftp:
-            return lowerType.contains("ftp")
-                || lowerScheme == "ftp"
-                || lowerFrom.hasPrefix("ftp://")
+            let typeMatches = lowerType.contains("ftp")
+            let allowsHeuristic = lowerType.isEmpty || typeMatches
+            return typeMatches
+                || (allowsHeuristic && (lowerScheme == "ftp" || lowerFrom.hasPrefix("ftp://")))
         case .nfs:
-            return lowerType.contains("nfs")
-                || lowerScheme == "nfs"
-                || (lowerFrom.contains(":/") && !lowerFrom.contains("://"))
+            let typeMatches = lowerType.contains("nfs")
+            let allowsHeuristic = lowerType.isEmpty || typeMatches
+            return typeMatches
+                || (allowsHeuristic && (lowerScheme == "nfs" || (lowerFrom.contains(":/") && !lowerFrom.contains("://"))))
         case .webdav, .webdavs:
-            return lowerType.contains("webdav")
-                || lowerScheme == "http"
-                || lowerScheme == "https"
-                || lowerFrom.hasPrefix("http://")
-                || lowerFrom.hasPrefix("https://")
+            let typeMatches = lowerType.contains("webdav")
+            let allowsHeuristic = lowerType.isEmpty || typeMatches
+            return typeMatches
+                || (allowsHeuristic && (lowerScheme == "http" || lowerScheme == "https" || lowerFrom.hasPrefix("http://") || lowerFrom.hasPrefix("https://")))
         }
     }
 }

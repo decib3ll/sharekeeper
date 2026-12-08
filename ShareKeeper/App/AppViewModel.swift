@@ -123,12 +123,32 @@ final class AppViewModel {
         await engine.addOrUpdateShare(share, password: password)
     }
 
+    func adoptShare(_ share: ShareConfig, password: String?, adoptedMountPoint: URL) async -> ShareMutationResult {
+        await engine.adoptShare(share, password: password, adoptedMountPoint: adoptedMountPoint)
+    }
+
     func deleteShare(_ share: ShareConfig) async -> ShareMutationResult {
         await engine.deleteShare(id: share.id)
     }
 
-    func testConnection(for share: ShareConfig, password: String) async -> ConnectionTestResult {
-        await engine.testConnection(for: share, password: password)
+    func discoverActiveMountCandidates() async -> [ActiveMountCandidate] {
+        await engine.discoverActiveMountCandidates()
+    }
+
+    func isMountStillActive(at mountPoint: URL, protocolType: ShareProtocol? = nil) async -> Bool {
+        await engine.isMountStillActive(at: mountPoint, protocolType: protocolType)
+    }
+
+    func testConnection(
+        for share: ShareConfig,
+        password: String,
+        existingMountPoint: URL? = nil
+    ) async -> ConnectionTestResult {
+        await engine.testConnection(
+            for: share,
+            password: password,
+            trackedMountPointOverride: existingMountPoint
+        )
     }
 
     // MARK: - Preferences & Logs
