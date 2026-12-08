@@ -65,6 +65,16 @@ brew install --cask decib3ll/tap/sharekeeper
 
 The cask installs `ShareKeeper.app` into `/Applications` and clears the quarantine flag.
 
+### Homebrew (beta)
+
+```sh
+brew install --cask decib3ll/tap/sharekeeper@beta
+```
+
+The beta cask tracks the latest build from `main`, published to
+`https://artifacts.quantumdev.org/repos/raw/forgejo-public/sharekeeper/beta/`.
+Install either the stable cask or the beta cask, not both.
+
 ### Manual
 
 Download `ShareKeeper.zip` from [Codeberg](https://codeberg.org/bell/sharekeeper/releases) or the [GitHub mirror](https://github.com/decib3ll/sharekeeper/releases). Move `ShareKeeper.app` to `/Applications`, then run:

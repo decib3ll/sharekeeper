@@ -1,0 +1,296 @@
+name: Beta
+
+# Rolling beta channel. A push to main (mirrored from Codeberg) that touches a
+# Swift or CI file, or a manual dispatch, builds ShareKeeper, publishes the app
+# zip to OpenArtifact, and updates the separate `sharekeeper@beta` Homebrew
+# cask. README-only pushes do not build. Stable releases stay in release.yml.
+#
+# Repository secrets:
+#   CODEBERG_TOKEN              Codeberg token with write access to bell/sharekeeper
+#   HOMEBREW_TAP_TOKEN          Fine-grained PAT with contents:write on decib3ll/homebrew-tap
+# Optional secrets:
+#   MACOS_CERTIFICATE_P12       Base64-encoded .p12 code-signing certificate
+#   MACOS_CERTIFICATE_PASSWORD  Password for the .p12
+#   MACOS_SIGNING_IDENTITY      Certificate identity name (default: ShareKeeper Signing)
+#
+# Without MACOS_CERTIFICATE_P12 the build is ad-hoc signed.
+#
+# OpenArtifact access uses GitHub OIDC, so no long-lived artifact token is
+# stored. The `github-decib3ll` trust policy allows refs/heads/main and
+# refs/tags/v* from decib3ll/*. The forgejo-public cleanup policy keeps the
+# newest .zip in sharekeeper/beta/.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "**/*.swift"
+      - ".github/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: beta
+  cancel-in-progress: false
+
+jobs:
+  beta:
+    runs-on: xcode-27
+    env:
+      OA_SERVER: https://artifacts.quantumdev.org
+      OA_POLICY: github-decib3ll
+      # The GitHub repository is a mirror; commit statuses go to the canonical
+      # Codeberg repository, which has the same commit SHAs.
+      CODEBERG_REPO: bell/sharekeeper
+      CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+      MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Set Codeberg status to pending
+        if: env.CODEBERG_TOKEN != ''
+        run: |
+          set -euo pipefail
+          target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          curl -fsS -X POST \
+            "https://codeberg.org/api/v1/repos/${CODEBERG_REPO}/statuses/${GITHUB_SHA}" \
+            -H "Authorization: token ${CODEBERG_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$(jq -n \
+              --arg state pending \
+              --arg target_url "${target_url}" \
+              --arg description "GitHub Actions is running..." \
+              --arg context "ci/github-actions" \
+              '{state: $state, target_url: $target_url, description: $description, context: $context}')" \
+            || echo "::warning::Could not set the Codeberg commit status to pending."
+
+      - name: Import signing certificate
+        if: env.MACOS_CERTIFICATE_P12 != ''
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security set-keychain-settings -lut 21600 build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security import "$RUNNER_TEMP/certificate.p12" \
+            -k build.keychain \
+            -P "$MACOS_CERTIFICATE_PASSWORD" \
+            -T /usr/bin/codesign
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -s -k "$KEYCHAIN_PASSWORD" build.keychain
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r keychain; do
+            EXISTING_KEYCHAINS+=("$keychain")
+          done < <(security list-keychains -d user | tr -d '"')
+          security list-keychains -d user -s build.keychain "${EXISTING_KEYCHAINS[@]}"
+
+          echo "SIGN_IDENTITY=${MACOS_SIGNING_IDENTITY:-ShareKeeper Signing}" >> "$GITHUB_ENV"
+          rm -f "$RUNNER_TEMP/certificate.p12"
+
+      - name: Build beta
+        run: |
+          set -euo pipefail
+          SELECTED_IDENTITY="${SIGN_IDENTITY:--}"
+
+          xcodebuild \
+            -project sharekeeper.xcodeproj \
+            -scheme ShareKeeper \
+            -configuration Release \
+            -destination "platform=macOS,arch=arm64" \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release" \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="$SELECTED_IDENTITY" \
+            CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
+            build
+
+          APP_PATH="$PWD/build/Release/ShareKeeper.app"
+          test -d "$APP_PATH"
+
+          INFO_VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
+          test -n "$INFO_VERSION"
+
+          # The run number keeps every beta build a distinct Homebrew version
+          # while staying lexically after the previous one.
+          BETA_VERSION="${INFO_VERSION}-beta.${GITHUB_RUN_NUMBER}"
+          ASSET="ShareKeeper-${BETA_VERSION}.zip"
+
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+          codesign -dvv "$APP_PATH" 2>&1 | grep -E 'Authority|TeamIdentifier|flags='
+
+          {
+            echo "APP_PATH=$APP_PATH"
+            echo "BETA_VERSION=$BETA_VERSION"
+            echo "ASSET=$ASSET"
+          } >> "$GITHUB_ENV"
+          echo "Beta version: ${BETA_VERSION}"
+
+      - name: Package beta artifact
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "dist/${ASSET}"
+
+          SHA256="$(shasum -a 256 "dist/${ASSET}" | awk '{print $1}')"
+          echo "SHA256=$SHA256" >> "$GITHUB_ENV"
+          echo "Beta asset: dist/${ASSET}"
+          echo "SHA-256: ${SHA256}"
+
+      - name: Exchange GitHub OIDC token for an OpenArtifact token
+        run: |
+          set -euo pipefail
+
+          id_token="$(curl -fsS \
+            -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${OA_SERVER}" | jq -r .value)"
+          if [ -z "${id_token}" ] || [ "${id_token}" = "null" ]; then
+            echo "::error::GitHub did not return an ID token. Check permissions: id-token: write."
+            exit 1
+          fi
+          echo "::add-mask::${id_token}"
+
+          response="$(curl -sS -w '\n%{http_code}' -X POST "${OA_SERVER}/api/v1/auth/oidc/exchange" \
+            -H 'Content-Type: application/json' \
+            --data "$(jq -n --arg token "${id_token}" --arg policy "${OA_POLICY}" \
+              '{token: $token, policy: $policy}')")"
+          code="$(printf '%s' "${response}" | tail -n1)"
+          body="$(printf '%s' "${response}" | sed '$d')"
+          if [ "${code}" != "200" ]; then
+            echo "::error::OpenArtifact OIDC exchange failed with HTTP ${code}."
+            printf '%s\n' "${body}"
+            exit 1
+          fi
+
+          token="$(printf '%s' "${body}" | jq -r .access_token)"
+          if [ -z "${token}" ] || [ "${token}" = "null" ]; then
+            echo "::error::OpenArtifact did not return an access_token."
+            exit 1
+          fi
+          echo "::add-mask::${token}"
+          echo "OA_TOKEN=${token}" >> "$GITHUB_ENV"
+
+      - name: Publish beta build to OpenArtifact
+        run: |
+          set -euo pipefail
+
+          url="${OA_SERVER}/repos/raw/forgejo-public/sharekeeper/beta/${ASSET}"
+          curl -fsS -H "Authorization: Bearer ${OA_TOKEN}" \
+            -T "dist/${ASSET}" "${url}"
+
+          # Verify the public, anonymous download matches what was built.
+          tmp="$(mktemp)"
+          curl -fsS -o "${tmp}" "${url}"
+          actual="$(shasum -a 256 "${tmp}" | awk '{print $1}')"
+          rm -f "${tmp}"
+          if [ "${actual}" != "${SHA256}" ]; then
+            echo "::error::Downloaded beta artifact checksum does not match."
+            exit 1
+          fi
+          echo "Published ${url}"
+
+      - name: Update Homebrew beta cask
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        run: |
+          set -euo pipefail
+          TAP_DIR="$RUNNER_TEMP/homebrew-tap"
+          rm -rf "$TAP_DIR"
+
+          git clone --depth 1 \
+            "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/decib3ll/homebrew-tap.git" \
+            "$TAP_DIR"
+
+          CASK="$TAP_DIR/Casks/sharekeeper@beta.rb"
+          if [ ! -f "$CASK" ]; then
+            echo "::error::Casks/sharekeeper@beta.rb is missing from decib3ll/homebrew-tap."
+            exit 1
+          fi
+
+          sed -i '' -E "s/^  version \"[^\"]+\"/  version \"${BETA_VERSION}\"/" "$CASK"
+          sed -i '' -E "s/^  sha256 \"[^\"]+\"/  sha256 \"${SHA256}\"/" "$CASK"
+          grep -q "version \"${BETA_VERSION}\"" "$CASK"
+          grep -q "sha256 \"${SHA256}\"" "$CASK"
+
+          git -C "$TAP_DIR" config user.name "github-actions[bot]"
+          git -C "$TAP_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git -C "$TAP_DIR" diff --quiet; then
+            echo "Homebrew beta cask is already up to date."
+            exit 0
+          fi
+
+          git -C "$TAP_DIR" add "Casks/sharekeeper@beta.rb"
+          git -C "$TAP_DIR" commit -m "Update ShareKeeper beta to ${BETA_VERSION}"
+
+          # The stable release workflow updates the same tap. Rebase and retry
+          # if it pushed between our clone and our push.
+          for attempt in 1 2 3; do
+            if git -C "$TAP_DIR" push; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              break
+            fi
+            echo "::warning::Tap push failed (attempt ${attempt}); rebasing and retrying."
+            git -C "$TAP_DIR" pull --rebase --autostash
+          done
+          echo "::error::Could not push the Homebrew beta cask update."
+          exit 1
+
+      - name: Revoke OpenArtifact token
+        if: always()
+        run: |
+          if [ -n "${OA_TOKEN:-}" ]; then
+            curl -fsS -X DELETE -H "Authorization: Bearer ${OA_TOKEN}" \
+              "${OA_SERVER}/api/v1/auth/tokens/self" \
+              || echo "::warning::Could not revoke the OpenArtifact token."
+          fi
+
+      - name: Warn about missing beta secrets
+        if: always()
+        run: |
+          if [ -z "${HOMEBREW_TAP_TOKEN}" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set; the beta cask was not updated."
+          fi
+          if [ -z "${CODEBERG_TOKEN}" ]; then
+            echo "::warning::CODEBERG_TOKEN is not set; no Codeberg commit status was posted."
+          fi
+
+      - name: Report final status to Codeberg
+        if: always() && env.CODEBERG_TOKEN != ''
+        run: |
+          set -euo pipefail
+          STATUS="${{ job.status }}"
+          case "$STATUS" in
+            success) STATE="success" ;;
+            failure) STATE="failure" ;;
+            cancelled) STATE="error" ;;
+            *) STATE="error" ;;
+          esac
+
+          target_url="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          curl -fsS -X POST \
+            "https://codeberg.org/api/v1/repos/${CODEBERG_REPO}/statuses/${GITHUB_SHA}" \
+            -H "Authorization: token ${CODEBERG_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$(jq -n \
+              --arg state "${STATE}" \
+              --arg target_url "${target_url}" \
+              --arg description "GitHub Actions finished: ${STATUS}" \
+              --arg context "ci/github-actions" \
+              '{state: $state, target_url: $target_url, description: $description, context: $context}')" \
+            || echo "::warning::Could not report the final Codeberg commit status."
