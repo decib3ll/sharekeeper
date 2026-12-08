@@ -79,6 +79,13 @@ final class AppViewModel {
         }
     }
 
+    func stop() async {
+        observationTask?.cancel()
+        observationTask = nil
+        observers.removeAll()
+        await engine.stop()
+    }
+
     private func startObserving() {
         guard observationTask == nil else { return }
         observationTask = Task { [weak self, engine] in

@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let dependencies else { return }
         let appViewModel = dependencies.appViewModel
         Task { @MainActor in
-            await appViewModel.flushEventHistory()
+            await appViewModel.stop()
         }
     }
 

@@ -42,6 +42,7 @@ actor MountEngine {
     /// Serializes share/preference mutations so an import cannot overwrite a
     /// concurrent edit or settings change.
     var isConfigurationMutationInProgress = false
+    var configurationMutationWaiterCount = 0
 
     var hasLoadedInitialState = false
     var initialStateTask: Task<Void, Never>?
@@ -63,7 +64,7 @@ actor MountEngine {
         mounter: any ShareMounting,
         networkMonitor: any NetworkProbing,
         notificationManager: any NotificationManaging,
-        eventHistoryStore: any EventHistoryStoring = InMemoryEventHistoryStore()
+        eventHistoryStore: any EventHistoryStoring
     ) {
         self.configStore = configStore
         self.keychain = keychain
@@ -107,6 +108,37 @@ actor MountEngine {
         restartWatchdogTimer()
 
         await reconcileAndMount(forceRetry: true)
+    }
+
+    func stop() async {
+        initialStateTask?.cancel()
+        initialStateTask = nil
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        networkTask?.cancel()
+        networkTask = nil
+        networkDebounceTask?.cancel()
+        networkDebounceTask = nil
+        wakeGraceTask?.cancel()
+        wakeGraceTask = nil
+
+        for task in workspaceObserverTasks {
+            task.cancel()
+        }
+        workspaceObserverTasks.removeAll()
+
+        await retryScheduler.resetAll()
+        pendingDecryptedImportCredentials.removeAll()
+        activeImportPreviewIDs.removeAll()
+        hasStarted = false
+
+        for continuation in snapshotContinuations.values {
+            continuation.finish()
+        }
+        snapshotContinuations.removeAll()
+        lastPublishedSnapshot = nil
+
+        await eventHistoryStore.flush()
     }
 
     func loadInitialStateIfNeeded() async {
@@ -610,10 +642,18 @@ actor MountEngine {
     /// must hold this across persistence awaits so concurrent edits cannot race
     /// an import or silently overwrite newer state.
     func acquireConfigurationMutationLock() async {
-        while isConfigurationMutationInProgress {
-            try? await Task.sleep(for: .milliseconds(20))
+        if isConfigurationMutationInProgress {
+            configurationMutationWaiterCount += 1
+            defer { configurationMutationWaiterCount -= 1 }
+            while isConfigurationMutationInProgress {
+                try? await Task.sleep(for: .milliseconds(20))
+            }
         }
         isConfigurationMutationInProgress = true
+    }
+
+    func configurationMutationLockState() -> (isHeld: Bool, waiterCount: Int) {
+        (isConfigurationMutationInProgress, configurationMutationWaiterCount)
     }
 
     func releaseConfigurationMutationLock() {
