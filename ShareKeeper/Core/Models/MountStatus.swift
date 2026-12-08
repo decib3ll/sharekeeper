@@ -177,14 +177,34 @@ nonisolated struct ConnectionTestResult: Equatable, Sendable {
 nonisolated struct MountEngineSnapshot: Equatable, Sendable {
     let shares: [ShareConfig]
     let statuses: [UUID: MountStatus]
+    let connectedMountPoints: [UUID: [URL]]
     let logs: [LogEntry]
     let preferences: AppPreferences
     let networkSummary: String
     let isCheckingAll: Bool
 
+    init(
+        shares: [ShareConfig],
+        statuses: [UUID: MountStatus],
+        connectedMountPoints: [UUID: [URL]] = [:],
+        logs: [LogEntry],
+        preferences: AppPreferences,
+        networkSummary: String,
+        isCheckingAll: Bool
+    ) {
+        self.shares = shares
+        self.statuses = statuses
+        self.connectedMountPoints = connectedMountPoints
+        self.logs = logs
+        self.preferences = preferences
+        self.networkSummary = networkSummary
+        self.isCheckingAll = isCheckingAll
+    }
+
     static let empty = MountEngineSnapshot(
         shares: [],
         statuses: [:],
+        connectedMountPoints: [:],
         logs: [],
         preferences: AppPreferences(),
         networkSummary: String(localized: "Checking network…"),

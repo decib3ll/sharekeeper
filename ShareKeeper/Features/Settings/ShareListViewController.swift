@@ -1,15 +1,29 @@
 import AppKit
 
-/// Sidebar and detail view for adding, selecting, editing, and removing configured shares.
+/// Sidebar and detail view for managing configured shares and adopting active
+/// network mounts inline without leaving the main Shares page.
 @MainActor
 final class ShareListViewController: NSSplitViewController, NSTableViewDataSource, NSTableViewDelegate {
+    private enum SidebarRow {
+        case sectionHeader(title: String, isFirstSection: Bool)
+        case configuredShare(ShareConfig)
+        case adoptCandidate(ActiveMountCandidate)
+    }
+
     private let viewModel: AppViewModel
     private var observerID: UUID?
+    private var workspaceTask: Task<Void, Never>?
+    private var activeMountsTask: Task<Void, Never>?
 
     private var selectedShareID: UUID?
     private var draftNewShare: ShareConfig?
     private var draftAdoption: ActiveMountCandidate?
+    private var selectedIneligibleCandidate: ActiveMountCandidate?
     private var operationError: String?
+
+    private var sidebarCandidates: [ActiveMountCandidate] = []
+    private var sidebarRows: [SidebarRow] = []
+    private var isUpdatingSelectionProgrammatically = false
 
     private let sidebarVC: ShareSidebarViewController
     private let detailContainerVC = DetailContainerViewController()
@@ -27,6 +41,8 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
     }
 
     deinit {
+        workspaceTask?.cancel()
+        activeMountsTask?.cancel()
         if let observerID {
             let vm = viewModel
             Task { @MainActor in
@@ -43,16 +59,16 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
         sidebarVC.onAddClicked = { [weak self] in
             self?.startNewShareDraft()
         }
-        sidebarVC.onAdoptClicked = { [weak self] in
-            self?.presentAdoptionSheet()
-        }
         sidebarVC.onRemoveClicked = { [weak self] in
             self?.requestDeleteSelectedShare()
         }
+        sidebarVC.onRefreshClicked = { [weak self] in
+            self?.reloadActiveMounts()
+        }
 
         let sidebarItem = NSSplitViewItem(viewController: sidebarVC)
-        sidebarItem.minimumThickness = 210
-        sidebarItem.maximumThickness = 265
+        sidebarItem.minimumThickness = 215
+        sidebarItem.maximumThickness = 275
         sidebarItem.canCollapse = false
 
         let detailItem = NSSplitViewItem(viewController: detailContainerVC)
@@ -61,13 +77,79 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
         addSplitViewItem(sidebarItem)
         addSplitViewItem(detailItem)
 
-        if selectedShareID == nil && draftNewShare == nil && draftAdoption == nil {
+        if selectedShareID == nil && draftNewShare == nil && draftAdoption == nil && selectedIneligibleCandidate == nil {
             selectedShareID = viewModel.shares.first?.id
         }
+        rebuildSidebarRows()
         syncUI()
+        reloadActiveMounts()
+        observeMountChanges()
 
         observerID = viewModel.addObserver { [weak self] in
             self?.handleSharesUpdated()
+        }
+    }
+
+    private func observeMountChanges() {
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceTask = Task { [weak self] in
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { [weak self] in
+                    for await _ in center.notifications(named: NSWorkspace.didMountNotification) {
+                        guard !Task.isCancelled else { break }
+                        await MainActor.run {
+                            self?.reloadActiveMounts()
+                        }
+                    }
+                }
+                group.addTask { [weak self] in
+                    for await _ in center.notifications(named: NSWorkspace.didUnmountNotification) {
+                        guard !Task.isCancelled else { break }
+                        await MainActor.run {
+                            self?.reloadActiveMounts()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func reloadActiveMounts() {
+        activeMountsTask?.cancel()
+        sidebarVC.setRefreshing(true)
+        activeMountsTask = Task { [weak self] in
+            guard let self else { return }
+            let discovered = await self.viewModel.discoverActiveMountCandidates()
+            guard !Task.isCancelled else { return }
+
+            let unconfigured = discovered.filter { candidate in
+                if case .alreadyConfigured = candidate.ineligibilityReason {
+                    return false
+                }
+                return true
+            }
+
+            self.sidebarCandidates = unconfigured
+            self.sidebarVC.setRefreshing(false)
+
+            if let selectedIneligible = self.selectedIneligibleCandidate {
+                if let updated = unconfigured.first(where: { $0.id == selectedIneligible.id }) {
+                    if updated.isAdoptable {
+                        self.selectedIneligibleCandidate = nil
+                        self.draftAdoption = updated
+                    } else {
+                        self.selectedIneligibleCandidate = updated
+                    }
+                } else {
+                    self.selectedIneligibleCandidate = nil
+                    if self.selectedShareID == nil && self.draftNewShare == nil && self.draftAdoption == nil {
+                        self.selectedShareID = self.viewModel.shares.first?.id
+                    }
+                }
+            }
+
+            self.rebuildSidebarRows()
+            self.syncUI()
         }
     }
 
@@ -75,10 +157,12 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
         let ids = viewModel.shares.map(\.id)
         if let selectedShareID, !ids.contains(selectedShareID) {
             self.selectedShareID = ids.first
-        } else if selectedShareID == nil && draftNewShare == nil && draftAdoption == nil {
+        } else if selectedShareID == nil && draftNewShare == nil && draftAdoption == nil && selectedIneligibleCandidate == nil {
             self.selectedShareID = ids.first
         }
+        rebuildSidebarRows()
         syncUI()
+        reloadActiveMounts()
     }
 
     private var selectedShare: ShareConfig? {
@@ -86,29 +170,87 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
         return viewModel.shares.first { $0.id == selectedShareID }
     }
 
-    private func syncUI() {
-        sidebarVC.tableView.reloadData()
+    private func rebuildSidebarRows() {
+        var rows: [SidebarRow] = []
+        let shares = viewModel.shares
 
-        if draftNewShare == nil,
-           draftAdoption == nil,
-           let selectedShareID,
-           let row = viewModel.shares.firstIndex(where: { $0.id == selectedShareID }) {
-            if sidebarVC.tableView.selectedRow != row {
-                sidebarVC.tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        if !shares.isEmpty {
+            if !sidebarCandidates.isEmpty {
+                rows.append(.sectionHeader(title: String(localized: "Configured Shares"), isFirstSection: true))
             }
-        } else {
-            sidebarVC.tableView.deselectAll(nil)
+            for share in shares {
+                rows.append(.configuredShare(share))
+            }
         }
 
-        sidebarVC.removeButton.isEnabled = (selectedShare != nil || draftNewShare != nil || draftAdoption != nil)
+        if !sidebarCandidates.isEmpty {
+            rows.append(
+                .sectionHeader(
+                    title: String(localized: "Available to Adopt"),
+                    isFirstSection: shares.isEmpty
+                )
+            )
+            for candidate in sidebarCandidates {
+                rows.append(.adoptCandidate(candidate))
+            }
+        }
+
+        sidebarRows = rows
+    }
+
+    private func syncUI() {
+        isUpdatingSelectionProgrammatically = true
+        sidebarVC.tableView.reloadData()
+        syncSidebarSelection()
+        isUpdatingSelectionProgrammatically = false
+
+        sidebarVC.removeButton.isEnabled = (selectedShare != nil || draftNewShare != nil)
         sidebarVC.setOperationError(operationError)
 
         updateDetailController()
     }
 
+    private func syncSidebarSelection() {
+        let targetRow: Int?
+        if draftNewShare != nil {
+            targetRow = nil
+        } else if let draftAdoption {
+            targetRow = sidebarRows.firstIndex { row in
+                if case let .adoptCandidate(candidate) = row {
+                    return candidate.id == draftAdoption.id
+                }
+                return false
+            }
+        } else if let selectedIneligibleCandidate {
+            targetRow = sidebarRows.firstIndex { row in
+                if case let .adoptCandidate(candidate) = row {
+                    return candidate.id == selectedIneligibleCandidate.id
+                }
+                return false
+            }
+        } else if let selectedShareID {
+            targetRow = sidebarRows.firstIndex { row in
+                if case let .configuredShare(share) = row {
+                    return share.id == selectedShareID
+                }
+                return false
+            }
+        } else {
+            targetRow = nil
+        }
+
+        if let targetRow {
+            if sidebarVC.tableView.selectedRow != targetRow {
+                sidebarVC.tableView.selectRowIndexes(IndexSet(integer: targetRow), byExtendingSelection: false)
+            }
+        } else {
+            sidebarVC.tableView.deselectAll(nil)
+        }
+    }
+
     private func updateDetailController() {
         if let draftAdoption, let suggestedConfig = draftAdoption.suggestedConfig {
-            let key = "adopt:\(suggestedConfig.id.uuidString)"
+            let key = "adopt:\(draftAdoption.id)"
             guard currentDetailKey != key else { return }
             currentDetailKey = key
             let editor = ShareEditorViewController(
@@ -120,16 +262,32 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
                 onSaved: { [weak self] savedID in
                     self?.draftAdoption = nil
                     self?.selectedShareID = savedID
+                    self?.rebuildSidebarRows()
                     self?.syncUI()
                 },
                 onCancelNew: { [weak self] in
                     guard let self else { return }
                     self.draftAdoption = nil
                     self.selectedShareID = self.viewModel.shares.first?.id
+                    self.rebuildSidebarRows()
                     self.syncUI()
                 }
             )
             detailContainerVC.setContentController(editor)
+        } else if let selectedIneligibleCandidate {
+            let key = "ineligible:\(selectedIneligibleCandidate.id):\(selectedIneligibleCandidate.ineligibilityReason?.shortBadge ?? "")"
+            guard currentDetailKey != key else { return }
+            currentDetailKey = key
+            let detailVC = IneligibleMountDetailViewController(
+                candidate: selectedIneligibleCandidate,
+                onRefresh: { [weak self] in
+                    self?.reloadActiveMounts()
+                },
+                onAddManually: { [weak self] in
+                    self?.startManualShareFromIneligible(selectedIneligibleCandidate)
+                }
+            )
+            detailContainerVC.setContentController(detailVC)
         } else if let draft = draftNewShare {
             let key = "new:\(draft.id.uuidString)"
             guard currentDetailKey != key else { return }
@@ -141,12 +299,14 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
                 onSaved: { [weak self] savedID in
                     self?.draftNewShare = nil
                     self?.selectedShareID = savedID
+                    self?.rebuildSidebarRows()
                     self?.syncUI()
                 },
                 onCancelNew: { [weak self] in
                     guard let self else { return }
                     self.draftNewShare = nil
                     self.selectedShareID = self.viewModel.shares.first?.id
+                    self.rebuildSidebarRows()
                     self.syncUI()
                 }
             )
@@ -161,21 +321,21 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
                 isNewShare: false,
                 onSaved: { [weak self] savedID in
                     self?.selectedShareID = savedID
+                    self?.rebuildSidebarRows()
                     self?.syncUI()
                 },
                 onCancelNew: nil
             )
             detailContainerVC.setContentController(editor)
         } else {
-            let key = "empty"
+            let hasAdoptable = sidebarCandidates.contains(where: \.isAdoptable)
+            let key = "empty:\(hasAdoptable)"
             guard currentDetailKey != key else { return }
             currentDetailKey = key
             let emptyVC = EmptyShareDetailViewController(
+                hasAdoptableMounts: hasAdoptable,
                 onAdd: { [weak self] in
                     self?.startNewShareDraft()
-                },
-                onAdopt: { [weak self] in
-                    self?.presentAdoptionSheet()
                 }
             )
             detailContainerVC.setContentController(emptyVC)
@@ -185,29 +345,28 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
     private func startNewShareDraft() {
         operationError = nil
         draftAdoption = nil
+        selectedIneligibleCandidate = nil
+        selectedShareID = nil
         draftNewShare = ShareConfig(displayName: String(localized: "New Share"))
         syncUI()
     }
 
-    private func startAdoption(candidate: ActiveMountCandidate) {
-        guard candidate.isAdoptable else { return }
+    private func startManualShareFromIneligible(_ candidate: ActiveMountCandidate) {
         operationError = nil
-        draftNewShare = nil
-        draftAdoption = candidate
+        draftAdoption = nil
+        selectedIneligibleCandidate = nil
+        selectedShareID = nil
+        draftNewShare = ShareConfig(
+            displayName: candidate.displayName,
+            protocolType: candidate.detectedProtocol,
+            isGuestOrAnonymous: candidate.detectedProtocol.defaultGuestMode
+        )
         syncUI()
     }
 
-    private func presentAdoptionSheet() {
-        let sheet = AdoptMountSheetViewController(viewModel: viewModel) { [weak self] candidate in
-            self?.startAdoption(candidate: candidate)
-        }
-        presentAsSheet(sheet)
-    }
-
     private func requestDeleteSelectedShare() {
-        if draftNewShare != nil || draftAdoption != nil {
+        if draftNewShare != nil {
             draftNewShare = nil
-            draftAdoption = nil
             selectedShareID = viewModel.shares.first?.id
             syncUI()
             return
@@ -230,6 +389,7 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
                 guard let self else { return }
                 let result = await self.viewModel.deleteShare(share)
                 self.operationError = result.errorMessage
+                self.rebuildSidebarRows()
                 self.syncUI()
             }
         }
@@ -238,38 +398,103 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
     // MARK: - NSTableViewDataSource / Delegate
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        viewModel.shares.count
+        sidebarRows.count
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        guard sidebarRows.indices.contains(row) else { return false }
+        if case .sectionHeader = sidebarRows[row] {
+            return false
+        }
+        return true
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        guard viewModel.shares.indices.contains(row) else { return nil }
-        let share = viewModel.shares[row]
-        let status = viewModel.status(for: share)
+        guard sidebarRows.indices.contains(row) else { return nil }
 
-        let id = NSUserInterfaceItemIdentifier("ShareSidebarCell")
-        let cell: ShareSidebarCellView
-        if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? ShareSidebarCellView {
-            cell = reused
-        } else {
-            cell = ShareSidebarCellView()
-            cell.identifier = id
+        switch sidebarRows[row] {
+        case let .sectionHeader(title, isFirstSection):
+            let id = NSUserInterfaceItemIdentifier("ShareSidebarSectionHeader")
+            let cell: SidebarSectionHeaderCellView
+            if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? SidebarSectionHeaderCellView {
+                cell = reused
+            } else {
+                cell = SidebarSectionHeaderCellView()
+                cell.identifier = id
+            }
+            cell.configure(title: title, isFirstSection: isFirstSection)
+            return cell
+
+        case let .configuredShare(share):
+            let status = viewModel.status(for: share)
+            let id = NSUserInterfaceItemIdentifier("ShareSidebarCell")
+            let cell: ShareSidebarCellView
+            if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? ShareSidebarCellView {
+                cell = reused
+            } else {
+                cell = ShareSidebarCellView()
+                cell.identifier = id
+            }
+            cell.configure(share: share, status: status)
+            return cell
+
+        case let .adoptCandidate(candidate):
+            let id = NSUserInterfaceItemIdentifier("AdoptCandidateSidebarCell")
+            let cell: AdoptCandidateSidebarCellView
+            if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? AdoptCandidateSidebarCellView {
+                cell = reused
+            } else {
+                cell = AdoptCandidateSidebarCellView()
+                cell.identifier = id
+            }
+            cell.configure(with: candidate)
+            return cell
         }
-        cell.configure(share: share, status: status)
-        return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !isUpdatingSelectionProgrammatically else { return }
         let row = sidebarVC.tableView.selectedRow
-        guard row >= 0, viewModel.shares.indices.contains(row) else { return }
-        let clickedID = viewModel.shares[row].id
-        if draftNewShare != nil || draftAdoption != nil || selectedShareID != clickedID {
-            draftNewShare = nil
-            draftAdoption = nil
-            selectedShareID = clickedID
-            operationError = nil
-            updateDetailController()
-            sidebarVC.removeButton.isEnabled = true
-            sidebarVC.setOperationError(nil)
+        guard row >= 0, sidebarRows.indices.contains(row) else { return }
+
+        switch sidebarRows[row] {
+        case .sectionHeader:
+            break
+        case let .configuredShare(share):
+            if draftNewShare != nil || draftAdoption != nil || selectedIneligibleCandidate != nil || selectedShareID != share.id {
+                draftNewShare = nil
+                draftAdoption = nil
+                selectedIneligibleCandidate = nil
+                selectedShareID = share.id
+                operationError = nil
+                sidebarVC.removeButton.isEnabled = true
+                sidebarVC.setOperationError(nil)
+                updateDetailController()
+            }
+        case let .adoptCandidate(candidate):
+            if candidate.isAdoptable {
+                if draftAdoption?.id != candidate.id || draftNewShare != nil || selectedIneligibleCandidate != nil || selectedShareID != nil {
+                    draftNewShare = nil
+                    selectedShareID = nil
+                    selectedIneligibleCandidate = nil
+                    draftAdoption = candidate
+                    operationError = nil
+                    sidebarVC.removeButton.isEnabled = false
+                    sidebarVC.setOperationError(nil)
+                    updateDetailController()
+                }
+            } else {
+                if selectedIneligibleCandidate?.id != candidate.id || draftAdoption != nil || draftNewShare != nil || selectedShareID != nil {
+                    draftNewShare = nil
+                    selectedShareID = nil
+                    draftAdoption = nil
+                    selectedIneligibleCandidate = candidate
+                    operationError = nil
+                    sidebarVC.removeButton.isEnabled = false
+                    sidebarVC.setOperationError(nil)
+                    updateDetailController()
+                }
+            }
         }
     }
 }
@@ -279,10 +504,10 @@ private final class ShareSidebarViewController: NSViewController {
     let tableView = NSTableView()
     let addButton = NSButton()
     let removeButton = NSButton()
-    let adoptButton = NSButton()
+    let refreshButton = NSButton()
     var onAddClicked: (() -> Void)?
     var onRemoveClicked: (() -> Void)?
-    var onAdoptClicked: (() -> Void)?
+    var onRefreshClicked: (() -> Void)?
 
     private let viewModel: AppViewModel
     private let errorLabel = AppKitUI.makeLabel(
@@ -308,9 +533,10 @@ private final class ShareSidebarViewController: NSViewController {
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("ShareColumn"))
         column.resizingMask = .autoresizingMask
         tableView.addTableColumn(column)
+        tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         tableView.headerView = nil
         tableView.style = .inset
-        tableView.rowHeight = 38
+        tableView.usesAutomaticRowHeights = true
 
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -339,20 +565,19 @@ private final class ShareSidebarViewController: NSViewController {
         removeButton.action = #selector(removeClicked)
         removeButton.translatesAutoresizingMaskIntoConstraints = false
 
-        adoptButton.title = String(localized: "Adopt…")
-        adoptButton.bezelStyle = .rounded
-        adoptButton.controlSize = .small
-        adoptButton.toolTip = String(localized: "Adopt an Active Network Mount")
-        adoptButton.setAccessibilityLabel(String(localized: "Adopt an Active Network Mount"))
-        adoptButton.target = self
-        adoptButton.action = #selector(adoptClicked)
-        adoptButton.translatesAutoresizingMaskIntoConstraints = false
+        refreshButton.image = AppKitUI.makeSymbolImage(named: "arrow.clockwise", pointSize: 11.5)
+        refreshButton.isBordered = false
+        refreshButton.toolTip = String(localized: "Refresh Active Mounts")
+        refreshButton.setAccessibilityLabel(String(localized: "Refresh Active Mounts"))
+        refreshButton.target = self
+        refreshButton.action = #selector(refreshClicked)
+        refreshButton.translatesAutoresizingMaskIntoConstraints = false
 
         let toolbar = NSView()
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         toolbar.addSubview(addButton)
         toolbar.addSubview(removeButton)
-        toolbar.addSubview(adoptButton)
+        toolbar.addSubview(refreshButton)
 
         NSLayoutConstraint.activate([
             addButton.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor, constant: 8),
@@ -366,9 +591,10 @@ private final class ShareSidebarViewController: NSViewController {
             removeButton.widthAnchor.constraint(equalToConstant: 24),
             removeButton.heightAnchor.constraint(equalToConstant: 22),
 
-            adoptButton.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor, constant: -8),
-            adoptButton.centerYAnchor.constraint(equalTo: addButton.centerYAnchor),
-            adoptButton.leadingAnchor.constraint(greaterThanOrEqualTo: removeButton.trailingAnchor, constant: 8)
+            refreshButton.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor, constant: -8),
+            refreshButton.centerYAnchor.constraint(equalTo: addButton.centerYAnchor),
+            refreshButton.widthAnchor.constraint(equalToConstant: 24),
+            refreshButton.heightAnchor.constraint(equalToConstant: 22)
         ])
 
         errorLabel.isHidden = true
@@ -395,6 +621,15 @@ private final class ShareSidebarViewController: NSViewController {
         self.view = root
     }
 
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        tableView.sizeLastColumnToFit()
+    }
+
+    func setRefreshing(_ refreshing: Bool) {
+        refreshButton.isEnabled = !refreshing
+    }
+
     func setOperationError(_ message: String?) {
         if let message, !message.isEmpty {
             errorLabel.stringValue = message
@@ -413,8 +648,46 @@ private final class ShareSidebarViewController: NSViewController {
         onRemoveClicked?()
     }
 
-    @objc private func adoptClicked() {
-        onAdoptClicked?()
+    @objc private func refreshClicked() {
+        onRefreshClicked?()
+    }
+}
+
+@MainActor
+private final class SidebarSectionHeaderCellView: NSTableCellView {
+    private let titleLabel = AppKitUI.makeLabel(
+        "",
+        font: .systemFont(ofSize: NSFont.smallSystemFontSize - 0.5, weight: .semibold),
+        color: .secondaryLabelColor,
+        singleLine: true
+    )
+    private var topConstraint: NSLayoutConstraint?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setup() {
+        addSubview(titleLabel)
+        let top = titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 10)
+        topConstraint = top
+        NSLayoutConstraint.activate([
+            top,
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
+        ])
+    }
+
+    func configure(title: String, isFirstSection: Bool) {
+        titleLabel.stringValue = title
+        topConstraint?.constant = isFirstSection ? 4 : 10
     }
 }
 
@@ -474,7 +747,11 @@ private final class ShareSidebarCellView: NSTableCellView {
 
             textColumn.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
             textColumn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            textColumn.centerYAnchor.constraint(equalTo: centerYAnchor)
+            textColumn.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            textColumn.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+
+            topLine.widthAnchor.constraint(lessThanOrEqualTo: textColumn.widthAnchor),
+            summaryLabel.widthAnchor.constraint(equalTo: textColumn.widthAnchor)
         ])
     }
 
@@ -490,6 +767,98 @@ private final class ShareSidebarCellView: NSTableCellView {
     private func updateSelectionAppearance() {
         let isEmphasized = backgroundStyle == .emphasized
         iconView.contentTintColor = isEmphasized ? .alternateSelectedControlTextColor : statusTint
+        badgeView.isEmphasized = isEmphasized
+    }
+}
+
+@MainActor
+private final class AdoptCandidateSidebarCellView: NSTableCellView {
+    private let iconView = NSImageView()
+    private let nameLabel = AppKitUI.makeLabel("", singleLine: true)
+    private let badgeView = ProtocolBadgeView()
+    private let summaryLabel = AppKitUI.makeLabel(
+        "",
+        font: .systemFont(ofSize: 10),
+        color: .secondaryLabelColor,
+        singleLine: true
+    )
+    private var defaultIconTint: NSColor = .statusSuccess
+    private var defaultSummaryColor: NSColor = .secondaryLabelColor
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet {
+            updateSelectionAppearance()
+        }
+    }
+
+    private func setup() {
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+        iconView.setAccessibilityHidden(true)
+
+        let topLine = NSStackView(views: [nameLabel, badgeView])
+        topLine.orientation = .horizontal
+        topLine.alignment = .centerY
+        topLine.spacing = 5
+        topLine.translatesAutoresizingMaskIntoConstraints = false
+
+        let textColumn = NSStackView(views: [topLine, summaryLabel])
+        textColumn.orientation = .vertical
+        textColumn.alignment = .leading
+        textColumn.spacing = 1
+        textColumn.translatesAutoresizingMaskIntoConstraints = false
+
+        addSubview(iconView)
+        addSubview(textColumn)
+
+        NSLayoutConstraint.activate([
+            iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 14),
+
+            textColumn.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
+            textColumn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            textColumn.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            textColumn.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+
+            topLine.widthAnchor.constraint(lessThanOrEqualTo: textColumn.widthAnchor),
+            summaryLabel.widthAnchor.constraint(equalTo: textColumn.widthAnchor)
+        ])
+    }
+
+    func configure(with candidate: ActiveMountCandidate) {
+        nameLabel.stringValue = candidate.displayName
+        badgeView.configure(protocolType: candidate.detectedProtocol)
+
+        if candidate.isAdoptable {
+            iconView.image = AppKitUI.makeSymbolImage(named: "externaldrive.badge.plus", pointSize: 11)
+            defaultIconTint = .statusSuccess
+            defaultSummaryColor = .secondaryLabelColor
+            summaryLabel.stringValue = candidate.destinationSummary
+        } else {
+            iconView.image = AppKitUI.makeSymbolImage(named: "externaldrive.badge.exclamationmark", pointSize: 11)
+            defaultIconTint = .statusWarning
+            defaultSummaryColor = .statusWarning
+            let badgeText = candidate.ineligibilityReason?.shortBadge ?? String(localized: "Incomplete")
+            summaryLabel.stringValue = "\(badgeText) • \(candidate.mountPoint.path)"
+        }
+        updateSelectionAppearance()
+    }
+
+    private func updateSelectionAppearance() {
+        let isEmphasized = backgroundStyle == .emphasized
+        iconView.contentTintColor = isEmphasized ? .alternateSelectedControlTextColor : defaultIconTint
+        summaryLabel.textColor = isEmphasized ? .alternateSelectedControlTextColor : defaultSummaryColor
         badgeView.isEmphasized = isEmphasized
     }
 }
@@ -523,13 +892,121 @@ private final class DetailContainerViewController: NSViewController {
 }
 
 @MainActor
-private final class EmptyShareDetailViewController: NSViewController {
-    private let onAdd: () -> Void
-    private let onAdopt: () -> Void
+private final class IneligibleMountDetailViewController: NSViewController {
+    private let candidate: ActiveMountCandidate
+    private let onRefresh: () -> Void
+    private let onAddManually: () -> Void
 
-    init(onAdd: @escaping () -> Void, onAdopt: @escaping () -> Void) {
+    init(
+        candidate: ActiveMountCandidate,
+        onRefresh: @escaping () -> Void,
+        onAddManually: @escaping () -> Void
+    ) {
+        self.candidate = candidate
+        self.onRefresh = onRefresh
+        self.onAddManually = onAddManually
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func loadView() {
+        let root = NSView()
+        root.translatesAutoresizingMaskIntoConstraints = false
+
+        let icon = NSImageView()
+        icon.image = AppKitUI.makeSymbolImage(named: "externaldrive.badge.exclamationmark", pointSize: 32)
+        icon.contentTintColor = .statusWarning
+        icon.translatesAutoresizingMaskIntoConstraints = false
+
+        let badge = ProtocolBadgeView(protocolType: candidate.detectedProtocol)
+        let title = AppKitUI.makeLabel(
+            candidate.displayName,
+            font: .systemFont(ofSize: NSFont.systemFontSize + 1, weight: .semibold),
+            singleLine: true
+        )
+        let titleRow = NSStackView(views: [title, badge])
+        titleRow.orientation = .horizontal
+        titleRow.alignment = .centerY
+        titleRow.spacing = 8
+        titleRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let reasonText = candidate.ineligibilityReason?.message
+            ?? String(localized: "Cannot adopt: required connection details could not be determined.")
+        let reasonLabel = AppKitUI.makeLabel(reasonText, color: .secondaryLabelColor)
+        reasonLabel.alignment = .center
+
+        let rawSource = candidate.volume.mountFromLocation ?? candidate.volume.remountURL?.absoluteString
+        let pathText = rawSource.map { "\(candidate.mountPoint.path)  •  \($0)" } ?? candidate.mountPoint.path
+        let pathLabel = AppKitUI.makeLabel(
+            pathText,
+            font: .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
+            color: .tertiaryLabelColor
+        )
+        pathLabel.alignment = .center
+        pathLabel.isSelectable = true
+
+        let refreshButton = NSButton(
+            title: String(localized: "Refresh"),
+            target: self,
+            action: #selector(refreshClicked)
+        )
+        refreshButton.bezelStyle = .rounded
+        refreshButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let addManuallyButton = NSButton(
+            title: String(localized: "Add Manually…"),
+            target: self,
+            action: #selector(addManuallyClicked)
+        )
+        addManuallyButton.bezelStyle = .rounded
+        addManuallyButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let buttonRow = NSStackView(views: [refreshButton, addManuallyButton])
+        buttonRow.orientation = .horizontal
+        buttonRow.alignment = .centerY
+        buttonRow.spacing = 10
+        buttonRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [icon, titleRow, reasonLabel, pathLabel, buttonRow])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        root.addSubview(stack)
+        NSLayoutConstraint.activate([
+            reasonLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+            pathLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 380),
+            stack.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20)
+        ])
+
+        self.view = root
+    }
+
+    @objc private func refreshClicked() {
+        onRefresh()
+    }
+
+    @objc private func addManuallyClicked() {
+        onAddManually()
+    }
+}
+
+@MainActor
+private final class EmptyShareDetailViewController: NSViewController {
+    private let hasAdoptableMounts: Bool
+    private let onAdd: () -> Void
+
+    init(hasAdoptableMounts: Bool, onAdd: @escaping () -> Void) {
+        self.hasAdoptableMounts = hasAdoptableMounts
         self.onAdd = onAdd
-        self.onAdopt = onAdopt
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -553,10 +1030,10 @@ private final class EmptyShareDetailViewController: NSViewController {
             singleLine: true
         )
 
-        let subtitle = AppKitUI.makeLabel(
-            String(localized: "Configured SMB, FTP, NFS, and WebDAV shares are kept mounted automatically across drops, sleep/wake cycles, and network switches."),
-            color: .secondaryLabelColor
-        )
+        let subtitleText = hasAdoptableMounts
+            ? String(localized: "Select an active mount in the sidebar to adopt it without interrupting its connection, or click Add Share to configure one manually.")
+            : String(localized: "Configured SMB, FTP, NFS, and WebDAV shares are kept mounted automatically across drops, sleep/wake cycles, and network switches.")
+        let subtitle = AppKitUI.makeLabel(subtitleText, color: .secondaryLabelColor)
         subtitle.alignment = .center
 
         let addButton = NSButton(
@@ -568,21 +1045,7 @@ private final class EmptyShareDetailViewController: NSViewController {
         addButton.keyEquivalent = "\r"
         addButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let adoptButton = NSButton(
-            title: String(localized: "Adopt Active Mount…"),
-            target: self,
-            action: #selector(adoptClicked)
-        )
-        adoptButton.bezelStyle = .rounded
-        adoptButton.translatesAutoresizingMaskIntoConstraints = false
-
-        let buttonRow = NSStackView(views: [addButton, adoptButton])
-        buttonRow.orientation = .horizontal
-        buttonRow.alignment = .centerY
-        buttonRow.spacing = 10
-        buttonRow.translatesAutoresizingMaskIntoConstraints = false
-
-        let stack = NSStackView(views: [icon, title, subtitle, buttonRow])
+        let stack = NSStackView(views: [icon, title, subtitle, addButton])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 12
@@ -602,9 +1065,5 @@ private final class EmptyShareDetailViewController: NSViewController {
 
     @objc private func addClicked() {
         onAdd()
-    }
-
-    @objc private func adoptClicked() {
-        onAdopt()
     }
 }

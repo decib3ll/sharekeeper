@@ -92,6 +92,17 @@ nonisolated enum ShareProtocol: String, CaseIterable, Identifiable, Codable, Has
         }
     }
 
+    var sharePathPluralLabel: String {
+        switch self {
+        case .smb:
+            return String(localized: "Share Names")
+        case .nfs:
+            return String(localized: "Export Paths")
+        case .ftp, .webdav, .webdavs:
+            return String(localized: "Remote Paths")
+        }
+    }
+
     var sharePathPlaceholder: String {
         switch self {
         case .smb:

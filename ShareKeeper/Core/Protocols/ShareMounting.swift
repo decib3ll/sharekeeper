@@ -74,6 +74,12 @@ protocol ShareMounting: Sendable {
         trackedMountPoint: URL?,
         among volumes: [MountedVolumeInfo]
     ) -> MountedVolumeInfo?
+    nonisolated func matchingVolume(
+        for share: ShareConfig,
+        sharePath: String,
+        trackedMountPoint: URL?,
+        among volumes: [MountedVolumeInfo]
+    ) -> MountedVolumeInfo?
     nonisolated func isMountResponsive(at url: URL, timeoutSeconds: TimeInterval) async -> Bool
     nonisolated func mountShare(
         url: URL,

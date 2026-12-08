@@ -54,27 +54,70 @@ extension MountEngine {
     }
 
     func handleWorkspaceUnmount(at unmountedURL: URL) async {
-        let affectedShares = shares.filter { share in
-            if let tracked = trackedMountPoints[share.id],
-               tracked.standardizedFileURL == unmountedURL {
-                return true
+        let standardizedUnmounted = unmountedURL.standardizedFileURL
+        var affected: [(share: ShareConfig, matchedKeys: Set<String>)] = []
+
+        for share in shares {
+            var matchedKeys: Set<String> = []
+            let perPath = trackedMountPoints[share.id] ?? [:]
+
+            for (key, url) in perPath where url.standardizedFileURL == standardizedUnmounted {
+                matchedKeys.insert(key)
             }
+
             if case let .connected(mountPoint) = statuses[share.id],
-               mountPoint.standardizedFileURL == unmountedURL {
-                return true
+               mountPoint.standardizedFileURL == standardizedUnmounted {
+                if matchedKeys.isEmpty, let primary = share.targetPaths.first {
+                    matchedKeys.insert(ShareConfig.pathKey(for: primary))
+                }
             }
-            let terminal = share.terminalShareSegment
-            return !terminal.isEmpty
-                && unmountedURL.lastPathComponent.caseInsensitiveCompare(terminal) == .orderedSame
+
+            for path in share.normalizedSharePaths {
+                let key = ShareConfig.pathKey(for: path)
+                if let tracked = perPath[key], tracked.standardizedFileURL != standardizedUnmounted {
+                    continue
+                }
+                let terminal = ShareConfig.terminalSegment(of: path)
+                if !terminal.isEmpty,
+                   standardizedUnmounted.lastPathComponent.caseInsensitiveCompare(terminal) == .orderedSame {
+                    matchedKeys.insert(key)
+                }
+            }
+
+            let isPrimaryMatch: Bool = {
+                if case let .connected(mountPoint) = statuses[share.id] {
+                    return mountPoint.standardizedFileURL == standardizedUnmounted
+                }
+                return false
+            }()
+
+            if !matchedKeys.isEmpty || isPrimaryMatch {
+                affected.append((share: share, matchedKeys: matchedKeys))
+            }
         }
 
-        guard !affectedShares.isEmpty else { return }
+        guard !affected.isEmpty else { return }
 
-        for share in affectedShares {
-            trackedMountPoints.removeValue(forKey: share.id)
+        for entry in affected {
+            let share = entry.share
+            if var perPath = trackedMountPoints[share.id] {
+                for key in entry.matchedKeys {
+                    perPath.removeValue(forKey: key)
+                }
+                for (key, url) in perPath where url.standardizedFileURL == standardizedUnmounted {
+                    perPath.removeValue(forKey: key)
+                }
+                if perPath.isEmpty {
+                    trackedMountPoints.removeValue(forKey: share.id)
+                } else {
+                    trackedMountPoints[share.id] = perPath
+                }
+            }
 
             if manuallyUnmountedShareIDs.contains(share.id) {
-                statuses[share.id] = .disconnected(lastError: nil)
+                if (trackedMountPoints[share.id] ?? [:]).isEmpty {
+                    statuses[share.id] = .disconnected(lastError: nil)
+                }
                 publishSnapshot()
                 continue
             }
@@ -85,13 +128,13 @@ extension MountEngine {
                 shareName: share.effectiveDisplayName,
                 protocolLabel: share.protocolType.shortBadge,
                 level: .warning,
-                message: String(localized: "Detected unexpected unmount at \(unmountedURL.path).")
+                message: String(localized: "Detected unexpected unmount at \(standardizedUnmounted.path).")
             )
             publishSnapshot()
 
             await notificationManager.notify(
                 share: share,
-                event: .unexpectedDisconnect(reason: String(localized: "Volume unmounted unexpectedly at \(unmountedURL.lastPathComponent)."))
+                event: .unexpectedDisconnect(reason: String(localized: "Volume unmounted unexpectedly at \(standardizedUnmounted.lastPathComponent)."))
             )
 
             await resetBackoff(for: share.id)

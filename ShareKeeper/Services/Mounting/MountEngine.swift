@@ -26,7 +26,8 @@ actor MountEngine {
     var manuallyUnmountedShareIDs: Set<UUID> = []
     var sharesPendingRecoveryAlert: Set<UUID> = []
     var previouslyConnectedShareIDs: Set<UUID> = []
-    var trackedMountPoints: [UUID: URL] = [:]
+    /// Per-share, per-pathKey (`ShareConfig.pathKey(for:)`) active mount points.
+    var trackedMountPoints: [UUID: [String: URL]] = [:]
 
     var hasLoadedInitialState = false
     var initialStateTask: Task<Void, Never>?
@@ -146,11 +147,39 @@ actor MountEngine {
         MountEngineSnapshot(
             shares: shares,
             statuses: statuses,
+            connectedMountPoints: orderedConnectedMountPoints(),
             logs: logStore.entries,
             preferences: preferences,
             networkSummary: networkSummary,
             isCheckingAll: isCheckingAll
         )
+    }
+
+    private func orderedConnectedMountPoints() -> [UUID: [URL]] {
+        var result: [UUID: [URL]] = [:]
+        for share in shares {
+            guard let perPath = trackedMountPoints[share.id], !perPath.isEmpty else {
+                continue
+            }
+            var seen: Set<URL> = []
+            var urls: [URL] = []
+            for path in share.targetPaths {
+                let key = ShareConfig.pathKey(for: path)
+                if let url = perPath[key]?.standardizedFileURL, seen.insert(url).inserted {
+                    urls.append(url)
+                }
+            }
+            for url in perPath.values {
+                let standardized = url.standardizedFileURL
+                if seen.insert(standardized).inserted {
+                    urls.append(standardized)
+                }
+            }
+            if !urls.isEmpty {
+                result[share.id] = urls
+            }
+        }
+        return result
     }
 
     func publishSnapshot() {
@@ -289,31 +318,54 @@ actor MountEngine {
         await resetBackoff(for: shareID)
         sharesPendingRecoveryAlert.remove(shareID)
 
-        guard let mountURL = currentMountPoint(for: share) else {
+        let mountURLs = currentMountPoints(for: share)
+        guard !mountURLs.isEmpty else {
+            trackedMountPoints.removeValue(forKey: shareID)
             statuses[shareID] = .disconnected(lastError: nil)
             publishSnapshot()
             return
         }
 
         manuallyUnmountedShareIDs.insert(shareID)
-        let didUnmount = await mounter.unmountVolume(at: mountURL, forceOnFailure: false)
-        if didUnmount {
+        var anyFailed = false
+
+        for mountURL in mountURLs {
+            let standardized = mountURL.standardizedFileURL
+            let didUnmount = await mounter.unmountVolume(at: standardized, forceOnFailure: false)
+            if didUnmount {
+                if var perPath = trackedMountPoints[shareID] {
+                    for (key, trackedURL) in perPath where trackedURL.standardizedFileURL == standardized {
+                        perPath.removeValue(forKey: key)
+                    }
+                    if perPath.isEmpty {
+                        trackedMountPoints.removeValue(forKey: shareID)
+                    } else {
+                        trackedMountPoints[shareID] = perPath
+                    }
+                }
+                appendLog(
+                    shareName: share.effectiveDisplayName,
+                    protocolLabel: share.protocolType.shortBadge,
+                    level: .info,
+                    message: String(localized: "Unmounted \(standardized.path).")
+                )
+            } else {
+                anyFailed = true
+                appendLog(
+                    shareName: share.effectiveDisplayName,
+                    protocolLabel: share.protocolType.shortBadge,
+                    level: .warning,
+                    message: String(localized: "Failed to unmount \(standardized.path) (volume may be in use).")
+                )
+            }
+        }
+
+        if anyFailed, let surviving = currentMountPoint(for: share) {
+            manuallyUnmountedShareIDs.remove(shareID)
+            statuses[shareID] = .connected(mountPoint: surviving)
+        } else {
             trackedMountPoints.removeValue(forKey: shareID)
             statuses[shareID] = .disconnected(lastError: nil)
-            appendLog(
-                shareName: share.effectiveDisplayName,
-                protocolLabel: share.protocolType.shortBadge,
-                level: .info,
-                message: String(localized: "Unmounted \(mountURL.path).")
-            )
-        } else {
-            manuallyUnmountedShareIDs.remove(shareID)
-            appendLog(
-                shareName: share.effectiveDisplayName,
-                protocolLabel: share.protocolType.shortBadge,
-                level: .warning,
-                message: String(localized: "Failed to unmount \(mountURL.path) (volume may be in use).")
-            )
         }
         publishSnapshot()
     }
@@ -361,11 +413,47 @@ actor MountEngine {
         }
     }
 
-    func currentMountPoint(for share: ShareConfig) -> URL? {
-        if case let .connected(mountPoint) = statuses[share.id] {
-            return mountPoint
+    func currentMountPoints(for share: ShareConfig) -> [URL] {
+        var seen: Set<URL> = []
+        var urls: [URL] = []
+
+        if let perPath = trackedMountPoints[share.id] {
+            for path in share.targetPaths {
+                let key = ShareConfig.pathKey(for: path)
+                if let url = perPath[key]?.standardizedFileURL, seen.insert(url).inserted {
+                    urls.append(url)
+                }
+            }
+            for url in perPath.values {
+                let standardized = url.standardizedFileURL
+                if seen.insert(standardized).inserted {
+                    urls.append(standardized)
+                }
+            }
         }
-        return trackedMountPoints[share.id]
+
+        if case let .connected(mountPoint) = statuses[share.id] {
+            let standardized = mountPoint.standardizedFileURL
+            if seen.insert(standardized).inserted {
+                urls.append(standardized)
+            }
+        }
+
+        return urls
+    }
+
+    func currentMountPoint(for share: ShareConfig) -> URL? {
+        currentMountPoints(for: share).first
+    }
+
+    func trackedMountPointsSnapshot() -> [UUID: [URL]] {
+        trackedMountPoints.mapValues { perPath in
+            var seen: Set<URL> = []
+            return perPath.values.compactMap { url in
+                let standardized = url.standardizedFileURL
+                return seen.insert(standardized).inserted ? standardized : nil
+            }
+        }
     }
 
     func appendLog(

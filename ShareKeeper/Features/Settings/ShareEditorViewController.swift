@@ -41,6 +41,12 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private let adoptionTitleLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold), singleLine: true)
     private let adoptionDetailLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
 
+    private struct PathRowEntry {
+        let container: NSStackView
+        let field: NSTextField
+        let removeButton: NSButton
+    }
+
     private var connectionSection: SettingsSectionView?
     private var credentialsSection: SettingsSectionView?
     private let displayNameField = NSTextField()
@@ -53,9 +59,14 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private var portValidationRow: NSView?
     private let portValidationLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .statusError)
     private let sharePathTitleLabel = AppKitUI.makeLabel("", singleLine: true)
-    private let sharePathField = NSTextField()
+    private let sharePathsStack = NSStackView()
+    private var pathRowEntries: [PathRowEntry] = []
+    private let addPathButton = NSButton(title: String(localized: "Add Path"), target: nil, action: nil)
+    private var pathValidationRow: NSView?
+    private let pathValidationLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .statusError)
     private var smbRootNoteRow: NSView?
     private var mountURLRow: NSView?
+    private let mountURLTitleLabel = AppKitUI.makeLabel(String(localized: "Mount URL"), singleLine: true)
     private let mountURLLabel = AppKitUI.makeLabel(
         "",
         font: .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
@@ -310,22 +321,46 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
 
         portValidationRow = section.addRow(portValidationLabel)
 
-        configureTextField(sharePathField, placeholder: "", disableAutocorrect: true)
+        sharePathsStack.orientation = .vertical
+        sharePathsStack.alignment = .leading
+        sharePathsStack.spacing = 6
+        sharePathsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        addPathButton.image = AppKitUI.makeSymbolImage(named: "plus", pointSize: 10.5)
+        addPathButton.imagePosition = .imageLeading
+        addPathButton.bezelStyle = .rounded
+        addPathButton.controlSize = .small
+        addPathButton.target = self
+        addPathButton.action = #selector(addPathClicked)
+        addPathButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let sharePathsControl = NSStackView(views: [sharePathsStack, addPathButton])
+        sharePathsControl.orientation = .vertical
+        sharePathsControl.alignment = .leading
+        sharePathsControl.spacing = 6
+        sharePathsControl.translatesAutoresizingMaskIntoConstraints = false
+        let pathsPreferredWidth = sharePathsControl.widthAnchor.constraint(equalToConstant: 250)
+        pathsPreferredWidth.priority = .defaultHigh
+        pathsPreferredWidth.isActive = true
+        sharePathsControl.widthAnchor.constraint(greaterThanOrEqualToConstant: 210).isActive = true
+        sharePathsStack.widthAnchor.constraint(equalTo: sharePathsControl.widthAnchor).isActive = true
+
         sharePathTitleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         let pathRow = NSView()
-        let pathFieldWrapper = makeExpandingFieldWrapper(sharePathField)
         pathRow.addSubview(sharePathTitleLabel)
-        pathRow.addSubview(pathFieldWrapper)
+        pathRow.addSubview(sharePathsControl)
         NSLayoutConstraint.activate([
             sharePathTitleLabel.leadingAnchor.constraint(equalTo: pathRow.leadingAnchor),
-            sharePathTitleLabel.centerYAnchor.constraint(equalTo: pathFieldWrapper.centerYAnchor),
+            sharePathTitleLabel.topAnchor.constraint(equalTo: sharePathsControl.topAnchor, constant: 3),
             sharePathTitleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 180),
-            pathFieldWrapper.leadingAnchor.constraint(greaterThanOrEqualTo: sharePathTitleLabel.trailingAnchor, constant: 12),
-            pathFieldWrapper.trailingAnchor.constraint(equalTo: pathRow.trailingAnchor),
-            pathFieldWrapper.topAnchor.constraint(equalTo: pathRow.topAnchor),
-            pathFieldWrapper.bottomAnchor.constraint(equalTo: pathRow.bottomAnchor)
+            sharePathsControl.leadingAnchor.constraint(greaterThanOrEqualTo: sharePathTitleLabel.trailingAnchor, constant: 12),
+            sharePathsControl.trailingAnchor.constraint(equalTo: pathRow.trailingAnchor),
+            sharePathsControl.topAnchor.constraint(equalTo: pathRow.topAnchor),
+            sharePathsControl.bottomAnchor.constraint(equalTo: pathRow.bottomAnchor)
         ])
         section.addRow(pathRow)
+
+        pathValidationRow = section.addRow(pathValidationLabel)
 
         let smbNoteLabel = AppKitUI.makeLabel(
             String(localized: "Leave this blank to connect to the server root. macOS will ask which shares to mount if the server root cannot be mounted directly."),
@@ -334,8 +369,21 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         )
         smbRootNoteRow = section.addRow(makeInfoRow(label: smbNoteLabel))
 
+        mountURLTitleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         mountURLLabel.isSelectable = true
-        mountURLRow = section.addLabeledRow(title: String(localized: "Mount URL"), control: mountURLLabel, alignment: .firstBaseline, maxLabelWidth: 180)
+        let mountURLContainer = NSView()
+        mountURLContainer.addSubview(mountURLTitleLabel)
+        mountURLContainer.addSubview(mountURLLabel)
+        NSLayoutConstraint.activate([
+            mountURLTitleLabel.leadingAnchor.constraint(equalTo: mountURLContainer.leadingAnchor),
+            mountURLTitleLabel.firstBaselineAnchor.constraint(equalTo: mountURLLabel.firstBaselineAnchor),
+            mountURLTitleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 180),
+            mountURLLabel.leadingAnchor.constraint(greaterThanOrEqualTo: mountURLTitleLabel.trailingAnchor, constant: 12),
+            mountURLLabel.trailingAnchor.constraint(equalTo: mountURLContainer.trailingAnchor),
+            mountURLLabel.topAnchor.constraint(equalTo: mountURLContainer.topAnchor),
+            mountURLLabel.bottomAnchor.constraint(equalTo: mountURLContainer.bottomAnchor)
+        ])
+        mountURLRow = section.addRow(mountURLContainer)
 
         return section
     }
@@ -540,10 +588,68 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         }
         hostField.stringValue = draft.host
         portField.stringValue = draft.portOverride.map(String.init) ?? ""
-        sharePathField.stringValue = draft.sharePath
+        rebuildPathRows(with: draft.sharePaths)
         guestSwitch.state = draft.isGuestOrAnonymous ? .on : .off
         usernameField.stringValue = draft.username
         wifiSSIDField.stringValue = draft.wifiSSIDFilter ?? ""
+    }
+
+    private func rebuildPathRows(with paths: [String]) {
+        for entry in pathRowEntries {
+            sharePathsStack.removeArrangedSubview(entry.container)
+            entry.container.removeFromSuperview()
+        }
+        pathRowEntries.removeAll()
+
+        let initialPaths = paths.isEmpty ? [""] : paths
+        for path in initialPaths {
+            appendPathRow(with: path)
+        }
+        updatePathRowChrome()
+    }
+
+    @discardableResult
+    private func appendPathRow(with value: String) -> PathRowEntry {
+        let field = NSTextField()
+        configureTextField(field, placeholder: draft.protocolType.sharePathPlaceholder, disableAutocorrect: true)
+        field.stringValue = value
+
+        let removeButton = NSButton()
+        removeButton.image = AppKitUI.makeSymbolImage(named: "minus.circle", pointSize: 13)
+        removeButton.isBordered = false
+        removeButton.contentTintColor = .secondaryLabelColor
+        removeButton.toolTip = String(localized: "Remove Path")
+        removeButton.setAccessibilityLabel(String(localized: "Remove Path"))
+        removeButton.target = self
+        removeButton.action = #selector(removePathClicked(_:))
+        removeButton.translatesAutoresizingMaskIntoConstraints = false
+        removeButton.setContentHuggingPriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            removeButton.widthAnchor.constraint(equalToConstant: 20),
+            removeButton.heightAnchor.constraint(equalToConstant: 20)
+        ])
+
+        let rowStack = NSStackView(views: [field, removeButton])
+        rowStack.orientation = .horizontal
+        rowStack.alignment = .centerY
+        rowStack.spacing = 6
+        rowStack.detachesHiddenViews = true
+        rowStack.translatesAutoresizingMaskIntoConstraints = false
+
+        sharePathsStack.addArrangedSubview(rowStack)
+        rowStack.widthAnchor.constraint(equalTo: sharePathsStack.widthAnchor).isActive = true
+
+        let entry = PathRowEntry(container: rowStack, field: field, removeButton: removeButton)
+        pathRowEntries.append(entry)
+        return entry
+    }
+
+    private func updatePathRowChrome() {
+        let showRemove = pathRowEntries.count > 1
+        for entry in pathRowEntries {
+            entry.field.placeholderString = draft.protocolType.sharePathPlaceholder
+            entry.removeButton.isHidden = !showRemove
+        }
     }
 
     private func syncDraftFromFields() {
@@ -553,7 +659,12 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             draft.protocolType = ShareProtocol.allCases[selectedIndex]
         }
         draft.host = hostField.stringValue
-        draft.sharePath = sharePathField.stringValue
+        if pathRowEntries.count == 1,
+           pathRowEntries[0].field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            draft.sharePaths = []
+        } else {
+            draft.sharePaths = pathRowEntries.map { $0.field.stringValue }
+        }
         draft.isGuestOrAnonymous = guestSwitch.state == .on
         draft.username = usernameField.stringValue
     }
@@ -581,6 +692,17 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         return nil
     }
 
+    private var pathValidationMessage: String? {
+        if pathRowEntries.count > 1,
+           pathRowEntries.contains(where: { ShareProtocol.normalizeSharePathInput($0.field.stringValue).isEmpty }) {
+            return String(localized: "Enter a path for each row, or remove unused path rows.")
+        }
+        if builtDraft.hasDuplicateSharePaths {
+            return String(localized: "Duplicate paths are listed. Remove duplicate entries.")
+        }
+        return nil
+    }
+
     private var isAdopting: Bool {
         adoptionMountPoint != nil
     }
@@ -594,7 +716,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     }
 
     private var canTestConnection: Bool {
-        builtDraft.isValidConfiguration && portValidationMessage == nil
+        builtDraft.isValidConfiguration && portValidationMessage == nil && pathValidationMessage == nil
     }
 
     private var isFormValid: Bool {
@@ -702,12 +824,29 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             connectionSection?.setRow(portValidationRow, hidden: true)
         }
 
-        sharePathTitleLabel.stringValue = draft.protocolType.sharePathLabel
-        sharePathField.placeholderString = draft.protocolType.sharePathPlaceholder
-        connectionSection?.setRow(smbRootNoteRow, hidden: !(draft.protocolType == .smb && candidate.isServerRoot))
+        sharePathTitleLabel.stringValue = pathRowEntries.count > 1
+            ? draft.protocolType.sharePathPluralLabel
+            : draft.protocolType.sharePathLabel
+        updatePathRowChrome()
 
-        if let urlPreview = candidate.mountURL?.absoluteString {
-            mountURLLabel.stringValue = urlPreview
+        if let pathMsg = pathValidationMessage {
+            pathValidationLabel.stringValue = pathMsg
+            connectionSection?.setRow(pathValidationRow, hidden: false)
+        } else {
+            connectionSection?.setRow(pathValidationRow, hidden: true)
+        }
+
+        connectionSection?.setRow(
+            smbRootNoteRow,
+            hidden: !(draft.protocolType == .smb && candidate.isServerRoot && pathRowEntries.count == 1)
+        )
+
+        let urlPreviews = candidate.mountURLs.map(\.absoluteString)
+        if !urlPreviews.isEmpty {
+            mountURLTitleLabel.stringValue = urlPreviews.count > 1
+                ? String(localized: "Mount URLs")
+                : String(localized: "Mount URL")
+            mountURLLabel.stringValue = urlPreviews.joined(separator: "\n")
             connectionSection?.setRow(mountURLRow, hidden: false)
         } else {
             connectionSection?.setRow(mountURLRow, hidden: true)
@@ -852,6 +991,23 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         updateUIState()
     }
 
+    @objc private func addPathClicked() {
+        let entry = appendPathRow(with: "")
+        updateUIState()
+        view.window?.makeFirstResponder(entry.field)
+    }
+
+    @objc private func removePathClicked(_ sender: NSButton) {
+        guard pathRowEntries.count > 1,
+              let index = pathRowEntries.firstIndex(where: { $0.removeButton === sender }) else {
+            return
+        }
+        let removed = pathRowEntries.remove(at: index)
+        sharePathsStack.removeArrangedSubview(removed.container)
+        removed.container.removeFromSuperview()
+        updateUIState()
+    }
+
     @objc private func guestToggled() {
         saveError = nil
         updateUIState()
@@ -898,7 +1054,11 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         isTesting = true
         updateUIState()
 
-        let existingMountPoint = (adoptionMountPoint != nil && candidate.destinationKey == originalShare.destinationKey)
+        let existingMountPoint = (adoptionMountPoint != nil
+            && candidate.protocolType == originalShare.protocolType
+            && candidate.normalizedHost.caseInsensitiveCompare(originalShare.normalizedHost) == .orderedSame
+            && candidate.effectivePort == originalShare.effectivePort
+            && candidate.destinationKeys.first == originalShare.destinationKeys.first)
             ? adoptionMountPoint
             : nil
 

@@ -44,69 +44,107 @@ extension MountEngine {
             publishSnapshot()
         }
 
-        // Verify mounted state and non-blocking health even for manually unmounted shares.
-        if let mounted = mounter.matchingVolume(
-            for: share,
-            trackedMountPoint: trackedMountPoints[share.id],
-            among: mountedVolumes
-        ) {
-            let isResponsive = await mounter.isMountResponsive(at: mounted.url, timeoutSeconds: 2.0)
-            guard shares.contains(where: { $0.id == share.id }) else { return }
+        let targetPaths = share.targetPaths
+        var existingPerPath = trackedMountPoints[share.id] ?? [:]
+        var healthyMountPoints: [String: URL] = [:]
+        var missingPaths: [String] = []
+        var detectedStaleMount = false
 
-            if isResponsive {
-                manuallyUnmountedShareIDs.remove(share.id)
-                previouslyConnectedShareIDs.insert(share.id)
-                trackedMountPoints[share.id] = mounted.url
+        // Verify mounted state and non-blocking health across every configured path,
+        // even when the share was previously marked manually unmounted.
+        for path in targetPaths {
+            let key = ShareConfig.pathKey(for: path)
+            if let mounted = mounter.matchingVolume(
+                for: share,
+                sharePath: path,
+                trackedMountPoint: existingPerPath[key],
+                among: mountedVolumes
+            ) {
+                let isResponsive = await mounter.isMountResponsive(at: mounted.url, timeoutSeconds: 2.0)
+                guard shares.contains(where: { $0.id == share.id }) else { return }
 
-                let wasAlreadyConnected = statuses[share.id]?.isConnected ?? false
-                statuses[share.id] = .connected(mountPoint: mounted.url)
-                await resetBackoff(for: share.id)
-
-                if !wasAlreadyConnected {
+                if isResponsive {
+                    healthyMountPoints[key] = mounted.url.standardizedFileURL
+                } else {
+                    detectedStaleMount = true
                     appendLog(
                         shareName: share.effectiveDisplayName,
                         protocolLabel: share.protocolType.shortBadge,
-                        level: .success,
-                        message: String(localized: "Mounted at \(mounted.url.path).")
+                        level: .warning,
+                        message: String(localized: "Stale mount at \(mounted.url.path) failed responsiveness check; forcing unmount.")
                     )
-                    if sharesPendingRecoveryAlert.remove(share.id) != nil {
-                        await notificationManager.notify(
-                            share: share,
-                            event: .recovered(mountPointName: mounted.url.lastPathComponent)
-                        )
-                    }
+                    _ = await mounter.unmountVolume(at: mounted.url, forceOnFailure: true)
+                    existingPerPath.removeValue(forKey: key)
+                    missingPaths.append(path)
                 }
-                return
+            } else {
+                existingPerPath.removeValue(forKey: key)
+                missingPaths.append(path)
             }
+        }
 
-            // Stale mount detected: force-unmount and transparently recover.
-            appendLog(
-                shareName: share.effectiveDisplayName,
-                protocolLabel: share.protocolType.shortBadge,
-                level: .warning,
-                message: String(localized: "Stale mount at \(mounted.url.path) failed responsiveness check; forcing unmount.")
-            )
-            _ = await mounter.unmountVolume(at: mounted.url, forceOnFailure: true)
+        if healthyMountPoints.isEmpty {
             trackedMountPoints.removeValue(forKey: share.id)
+        } else {
+            trackedMountPoints[share.id] = healthyMountPoints
+        }
+
+        if detectedStaleMount {
             statuses[share.id] = .disconnected(lastError: String(localized: "Stale mount"))
             sharesPendingRecoveryAlert.insert(share.id)
-
             await notificationManager.notify(
                 share: share,
                 event: .unexpectedDisconnect(reason: String(localized: "Stale mount failed responsiveness check and was reset."))
             )
-        } else {
-            trackedMountPoints.removeValue(forKey: share.id)
+        }
+
+        if missingPaths.isEmpty {
+            let primaryKey = ShareConfig.pathKey(for: targetPaths[0])
+            guard let primaryURL = healthyMountPoints[primaryKey] ?? healthyMountPoints.values.first else {
+                return
+            }
+
+            manuallyUnmountedShareIDs.remove(share.id)
+            previouslyConnectedShareIDs.insert(share.id)
+            trackedMountPoints[share.id] = healthyMountPoints
+
+            let wasAlreadyConnected = statuses[share.id]?.isConnected ?? false
+            statuses[share.id] = .connected(mountPoint: primaryURL)
+            await resetBackoff(for: share.id)
+
+            if !wasAlreadyConnected {
+                let summaryPaths = targetPaths.compactMap { healthyMountPoints[ShareConfig.pathKey(for: $0)]?.path }
+                let mountedSummary = summaryPaths.isEmpty ? primaryURL.path : summaryPaths.joined(separator: ", ")
+                appendLog(
+                    shareName: share.effectiveDisplayName,
+                    protocolLabel: share.protocolType.shortBadge,
+                    level: .success,
+                    message: String(localized: "Mounted at \(mountedSummary).")
+                )
+                if sharesPendingRecoveryAlert.remove(share.id) != nil {
+                    await notificationManager.notify(
+                        share: share,
+                        event: .recovered(mountPointName: primaryURL.lastPathComponent)
+                    )
+                }
+            }
+            return
         }
 
         guard !manuallyUnmountedShareIDs.contains(share.id) else {
-            statuses[share.id] = .disconnected(lastError: nil)
+            if healthyMountPoints.isEmpty {
+                statuses[share.id] = .disconnected(lastError: nil)
+            }
             return
         }
 
-        guard let mountURL = share.mountURL else {
-            statuses[share.id] = .error(String(localized: "Invalid configuration"))
-            return
+        var missingTargets: [(path: String, url: URL)] = []
+        for path in missingPaths {
+            guard let mountURL = share.mountURL(forSharePath: path) else {
+                statuses[share.id] = .error(String(localized: "Invalid configuration"))
+                return
+            }
+            missingTargets.append((path: path, url: mountURL))
         }
 
         if let requiredSSID = share.trimmedWiFiSSID {
@@ -163,53 +201,105 @@ extension MountEngine {
             }
         }
 
-        let outcome = await mounter.mountShare(
-            url: mountURL,
-            username: username,
-            password: password,
-            isGuest: share.isGuestOrAnonymous
-        )
-        let shareStillExists = shares.contains(where: { $0.id == share.id })
-        guard shareStillExists, !manuallyUnmountedShareIDs.contains(share.id) else {
-            // The user deleted or unmounted while NetFS was mounting. Clean up the
-            // newly created mount rather than leaving an untracked volume behind.
+        var firstFailureReason: String?
+
+        for target in missingTargets {
+            let outcome = await mounter.mountShare(
+                url: target.url,
+                username: username,
+                password: password,
+                isGuest: share.isGuestOrAnonymous
+            )
+            let shareStillExists = shares.contains(where: { $0.id == share.id })
+            guard shareStillExists, !manuallyUnmountedShareIDs.contains(share.id) else {
+                // The user deleted or unmounted while NetFS was mounting. Clean up the
+                // newly created mount rather than leaving an untracked volume behind.
+                if outcome.status == 0 {
+                    for mountPoint in outcome.mountPoints {
+                        _ = await mounter.unmountVolume(at: mountPoint, forceOnFailure: false)
+                    }
+                }
+                return
+            }
+
             if outcome.status == 0 {
-                for mountPoint in outcome.mountPoints {
-                    _ = await mounter.unmountVolume(at: mountPoint, forceOnFailure: false)
+                let resolvedURL: URL
+                if let directMountPoint = outcome.mountPoints.first {
+                    resolvedURL = directMountPoint.standardizedFileURL
+                } else {
+                    let refreshedVolumes = await mounter.discoverMountedNetworkVolumes()
+                    if let matched = mounter.matchingVolume(
+                        for: share,
+                        sharePath: target.path,
+                        trackedMountPoint: nil,
+                        among: refreshedVolumes
+                    ) {
+                        resolvedURL = matched.url.standardizedFileURL
+                    } else {
+                        let fallbackSegment = ShareConfig.terminalSegment(of: target.path)
+                        let fallbackName = fallbackSegment.isEmpty ? share.effectiveDisplayName : fallbackSegment
+                        resolvedURL = URL(fileURLWithPath: "/Volumes/\(fallbackName)").standardizedFileURL
+                    }
+                }
+
+                previouslyConnectedShareIDs.insert(share.id)
+                healthyMountPoints[ShareConfig.pathKey(for: target.path)] = resolvedURL
+                trackedMountPoints[share.id] = healthyMountPoints
+                appendLog(
+                    shareName: share.effectiveDisplayName,
+                    protocolLabel: share.protocolType.shortBadge,
+                    level: .success,
+                    message: String(localized: "Mounted successfully at \(resolvedURL.path).")
+                )
+            } else {
+                let errorText = mounter.formatMountError(outcome.status, isGuest: share.isGuestOrAnonymous)
+                let failureMessage = (targetPaths.count > 1 && !target.path.isEmpty)
+                    ? "\(target.path): \(errorText)"
+                    : errorText
+                if firstFailureReason == nil {
+                    firstFailureReason = failureMessage
+                }
+                if isAuthenticationFailure(outcome.status) {
+                    break
                 }
             }
+        }
+
+        if let firstFailureReason {
+            if healthyMountPoints.isEmpty {
+                trackedMountPoints.removeValue(forKey: share.id)
+            } else {
+                trackedMountPoints[share.id] = healthyMountPoints
+            }
+            await scheduleFailureBackoff(
+                for: share,
+                status: .error(firstFailureReason),
+                reason: firstFailureReason
+            )
             return
         }
 
-        if outcome.status == 0 {
-            let refreshedVolumes = await mounter.discoverMountedNetworkVolumes()
-            let resolvedURL = outcome.mountPoints.first
-                ?? mounter.matchingVolume(for: share, trackedMountPoint: nil, among: refreshedVolumes)?.url
-                ?? URL(fileURLWithPath: "/Volumes/\(share.terminalShareSegment.isEmpty ? share.effectiveDisplayName : share.terminalShareSegment)")
-
+        let primaryKey = ShareConfig.pathKey(for: targetPaths[0])
+        if let primaryURL = healthyMountPoints[primaryKey] ?? healthyMountPoints.values.first {
             previouslyConnectedShareIDs.insert(share.id)
-            trackedMountPoints[share.id] = resolvedURL
-            statuses[share.id] = .connected(mountPoint: resolvedURL)
+            trackedMountPoints[share.id] = healthyMountPoints
+            statuses[share.id] = .connected(mountPoint: primaryURL)
             await resetBackoff(for: share.id)
-            appendLog(
-                shareName: share.effectiveDisplayName,
-                protocolLabel: share.protocolType.shortBadge,
-                level: .success,
-                message: String(localized: "Mounted successfully at \(resolvedURL.path).")
-            )
             if sharesPendingRecoveryAlert.remove(share.id) != nil {
                 await notificationManager.notify(
                     share: share,
-                    event: .recovered(mountPointName: resolvedURL.lastPathComponent)
+                    event: .recovered(mountPointName: primaryURL.lastPathComponent)
                 )
             }
-        } else {
-            let errorText = mounter.formatMountError(outcome.status, isGuest: share.isGuestOrAnonymous)
-            await scheduleFailureBackoff(
-                for: share,
-                status: .error(errorText),
-                reason: errorText
-            )
+        }
+    }
+
+    private func isAuthenticationFailure(_ status: Int32) -> Bool {
+        switch status {
+        case EACCES, EPERM, EAUTH, -6600, -6004, -6005, -5999, Int32(errSecAuthFailed):
+            return true
+        default:
+            return false
         }
     }
 

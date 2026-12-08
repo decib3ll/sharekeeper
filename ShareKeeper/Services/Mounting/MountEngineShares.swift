@@ -28,8 +28,9 @@ extension MountEngine {
     func addOrUpdateShare(_ share: ShareConfig, password: String?) async -> ShareMutationResult {
         await loadInitialStateIfNeeded()
 
+        let candidateKeys = Set(share.destinationKeys)
         if let duplicate = shares.first(where: {
-            $0.id != share.id && $0.destinationKey == share.destinationKey
+            $0.id != share.id && !Set($0.destinationKeys).isDisjoint(with: candidateKeys)
         }) {
             appendLog(
                 shareName: share.effectiveDisplayName,
@@ -82,26 +83,74 @@ extension MountEngine {
                 message: String(localized: "Updated share configuration.")
             )
 
-            let connectionIdentityChanged = previous.destinationKey != share.destinationKey
+            let hostIdentityChanged = previous.protocolType != share.protocolType
+                || previous.normalizedHost
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                    .lowercased()
+                    != share.normalizedHost
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+                    .lowercased()
+                || previous.effectivePort != share.effectivePort
                 || previous.trimmedUsername != share.trimmedUsername
                 || previous.isGuestOrAnonymous != share.isGuestOrAnonymous
 
-            if connectionIdentityChanged, let oldMountPoint = currentMountPoint(for: previous) {
-                // Suppress automatic recovery while the old destination is unmounted.
-                manuallyUnmountedShareIDs.insert(share.id)
-                let didUnmount = await mounter.unmountVolume(at: oldMountPoint, forceOnFailure: false)
-                trackedMountPoints.removeValue(forKey: share.id)
-                statuses[share.id] = .notMounted
-                appendLog(
-                    shareName: share.effectiveDisplayName,
-                    protocolLabel: share.protocolType.shortBadge,
-                    level: didUnmount ? .info : .warning,
-                    message: didUnmount
-                        ? String(localized: "Unmounted previous location \(oldMountPoint.path) after the connection settings changed.")
-                        : String(localized: "Could not unmount previous location \(oldMountPoint.path); it may still be mounted.")
-                )
-            } else if statuses[share.id] == nil {
-                statuses[share.id] = .notMounted
+            if hostIdentityChanged {
+                let oldMountPoints = currentMountPoints(for: previous)
+                if !oldMountPoints.isEmpty {
+                    // Suppress automatic recovery while the old destinations are unmounted.
+                    manuallyUnmountedShareIDs.insert(share.id)
+                    for oldMountPoint in oldMountPoints {
+                        let didUnmount = await mounter.unmountVolume(at: oldMountPoint, forceOnFailure: false)
+                        appendLog(
+                            shareName: share.effectiveDisplayName,
+                            protocolLabel: share.protocolType.shortBadge,
+                            level: didUnmount ? .info : .warning,
+                            message: didUnmount
+                                ? String(localized: "Unmounted previous location \(oldMountPoint.path) after the connection settings changed.")
+                                : String(localized: "Could not unmount previous location \(oldMountPoint.path); it may still be mounted.")
+                        )
+                    }
+                    trackedMountPoints.removeValue(forKey: share.id)
+                    statuses[share.id] = .notMounted
+                } else if statuses[share.id] == nil {
+                    statuses[share.id] = .notMounted
+                }
+            } else {
+                // Only share paths may have been added or removed; unmount removed paths
+                // without interrupting surviving mounted paths on the same host.
+                let newPathKeys = Set(share.targetPaths.map(ShareConfig.pathKey(for:)))
+                if var existingPerPath = trackedMountPoints[share.id] {
+                    let survivingURLs = Set(
+                        newPathKeys
+                            .compactMap { existingPerPath[$0]?.standardizedFileURL }
+                    )
+                    var removedKeys: [String] = []
+                    for (key, url) in existingPerPath where !newPathKeys.contains(key) {
+                        removedKeys.append(key)
+                        let standardized = url.standardizedFileURL
+                        guard !survivingURLs.contains(standardized) else { continue }
+                        let didUnmount = await mounter.unmountVolume(at: standardized, forceOnFailure: false)
+                        appendLog(
+                            shareName: share.effectiveDisplayName,
+                            protocolLabel: share.protocolType.shortBadge,
+                            level: didUnmount ? .info : .warning,
+                            message: didUnmount
+                                ? String(localized: "Unmounted removed path at \(standardized.path).")
+                                : String(localized: "Could not unmount removed path at \(standardized.path); it may still be mounted.")
+                        )
+                    }
+                    for key in removedKeys {
+                        existingPerPath.removeValue(forKey: key)
+                    }
+                    if existingPerPath.isEmpty {
+                        trackedMountPoints.removeValue(forKey: share.id)
+                        statuses[share.id] = .notMounted
+                    } else {
+                        trackedMountPoints[share.id] = existingPerPath
+                    }
+                } else if statuses[share.id] == nil {
+                    statuses[share.id] = .notMounted
+                }
             }
         } else {
             statuses[share.id] = .notMounted
@@ -133,7 +182,7 @@ extension MountEngine {
             return .persistenceFailure(error)
         }
 
-        let mountPointToUnmount = currentMountPoint(for: existing)
+        let mountPointsToUnmount = currentMountPoints(for: existing)
         shares = remainingShares
         statuses.removeValue(forKey: shareID)
         await resetBackoff(for: shareID)
@@ -142,7 +191,7 @@ extension MountEngine {
         previouslyConnectedShareIDs.remove(shareID)
         trackedMountPoints.removeValue(forKey: shareID)
 
-        if let mountPointToUnmount {
+        for mountPointToUnmount in mountPointsToUnmount {
             let didUnmount = await mounter.unmountVolume(at: mountPointToUnmount, forceOnFailure: false)
             appendLog(
                 shareName: existing.effectiveDisplayName,
@@ -183,7 +232,7 @@ extension MountEngine {
         return ActiveMountInspector.inspect(
             volumes: mountedVolumes,
             existingShares: shares,
-            trackedMountPoints: trackedMountPoints,
+            trackedMountPoints: trackedMountPointsSnapshot(),
             mounter: mounter
         )
     }
@@ -269,19 +318,53 @@ extension MountEngine {
         manuallyUnmountedShareIDs.remove(share.id)
         sharesPendingRecoveryAlert.remove(share.id)
 
-        if let activeVolume {
-            let resolvedMountPoint = activeVolume.url.standardizedFileURL
-            previouslyConnectedShareIDs.insert(share.id)
-            trackedMountPoints[share.id] = resolvedMountPoint
-            statuses[share.id] = .connected(mountPoint: resolvedMountPoint)
+        let targetPaths = share.targetPaths
+        var adoptedPerPath: [String: URL] = [:]
+        for (index, path) in targetPaths.enumerated() {
+            let key = ShareConfig.pathKey(for: path)
+            let trackedOverride: URL? = (index == 0) ? activeVolume?.url : nil
+            if let matched = mounter.matchingVolume(
+                for: share,
+                sharePath: path,
+                trackedMountPoint: trackedOverride,
+                among: mountedVolumes
+            ) {
+                adoptedPerPath[key] = matched.url.standardizedFileURL
+            }
+        }
+        if adoptedPerPath.isEmpty, let activeVolume {
+            let primaryKey = ShareConfig.pathKey(for: targetPaths[0])
+            adoptedPerPath[primaryKey] = activeVolume.url.standardizedFileURL
+        }
 
-            appendLog(
-                shareName: share.effectiveDisplayName,
-                protocolLabel: share.protocolType.shortBadge,
-                level: .success,
-                message: String(localized: "Adopted active mount at \(resolvedMountPoint.path).")
-            )
+        if !adoptedPerPath.isEmpty {
+            previouslyConnectedShareIDs.insert(share.id)
+            trackedMountPoints[share.id] = adoptedPerPath
+
+            for path in targetPaths {
+                let key = ShareConfig.pathKey(for: path)
+                if let resolved = adoptedPerPath[key] {
+                    appendLog(
+                        shareName: share.effectiveDisplayName,
+                        protocolLabel: share.protocolType.shortBadge,
+                        level: .success,
+                        message: String(localized: "Adopted active mount at \(resolved.path).")
+                    )
+                }
+            }
+
+            if adoptedPerPath.count == targetPaths.count {
+                let primaryKey = ShareConfig.pathKey(for: targetPaths[0])
+                let primaryMountPoint = adoptedPerPath[primaryKey] ?? adoptedPerPath.values.first ?? standardizedMountPoint
+                statuses[share.id] = .connected(mountPoint: primaryMountPoint)
+                publishSnapshot()
+                return .success
+            }
+
+            // Additional paths were added to the share beyond the already-mounted ones.
+            statuses[share.id] = .notMounted
             publishSnapshot()
+            await reconcileAndMount(forceRetry: true)
             return .success
         }
 
@@ -304,27 +387,34 @@ extension MountEngine {
         adoptedMountPoint: URL,
         activeVolume: MountedVolumeInfo?
     ) -> ShareConfig? {
+        let candidateKeys = Set(share.destinationKeys)
         if let keyMatch = shares.first(where: {
-            $0.id != share.id && $0.destinationKey == share.destinationKey
+            $0.id != share.id && !Set($0.destinationKeys).isDisjoint(with: candidateKeys)
         }) {
             return keyMatch
         }
 
-        if let trackedMatch = shares.first(where: {
-            $0.id != share.id && trackedMountPoints[$0.id]?.standardizedFileURL == adoptedMountPoint
+        if let trackedMatch = shares.first(where: { existing in
+            existing.id != share.id && (trackedMountPoints[existing.id]?.values.contains {
+                $0.standardizedFileURL == adoptedMountPoint
+            } ?? false)
         }) {
             return trackedMatch
         }
 
         if let activeVolume,
-           let volumeMatch = shares.first(where: {
-               $0.id != share.id
-                   && !$0.isServerRoot
-                   && mounter.matchingVolume(
-                       for: $0,
-                       trackedMountPoint: trackedMountPoints[$0.id],
-                       among: [activeVolume]
-                   ) != nil
+           let volumeMatch = shares.first(where: { existing in
+               existing.id != share.id
+                   && !existing.isServerRoot
+                   && existing.normalizedSharePaths.contains { path in
+                       let key = ShareConfig.pathKey(for: path)
+                       return mounter.matchingVolume(
+                           for: existing,
+                           sharePath: path,
+                           trackedMountPoint: trackedMountPoints[existing.id]?[key],
+                           among: [activeVolume]
+                       ) != nil
+                   }
            }) {
             return volumeMatch
         }
@@ -339,7 +429,9 @@ extension MountEngine {
         password: String,
         trackedMountPointOverride: URL? = nil
     ) async -> ConnectionTestResult {
-        guard let mountURL = share.mountURL else {
+        let targetPaths = share.targetPaths
+        let mountURLs = share.mountURLs
+        guard !mountURLs.isEmpty, mountURLs.count == targetPaths.count else {
             return ConnectionTestResult(
                 success: false,
                 message: String(localized: "Invalid host or share path for \(share.protocolType.displayName).")
@@ -383,45 +475,80 @@ extension MountEngine {
         }
 
         let previouslyMounted = await mounter.discoverMountedNetworkVolumes()
-        if let existing = mounter.matchingVolume(
-            for: share,
-            trackedMountPoint: trackedMountPointOverride ?? trackedMountPoints[share.id],
-            among: previouslyMounted
-        ) {
-            let responsive = await mounter.isMountResponsive(at: existing.url, timeoutSeconds: 2.0)
-            if responsive {
-                return ConnectionTestResult(
-                    success: true,
-                    message: String(localized: "Reachable and already mounted cleanly at \(existing.url.path).")
-                )
+        let username: String? = share.isGuestOrAnonymous ? nil : share.trimmedUsername
+        let secret: String? = share.isGuestOrAnonymous ? nil : password
+
+        var temporaryMountPoints: [URL] = []
+        var alreadyMountedPaths: [String] = []
+        var failureMessage: String?
+
+        for (index, path) in targetPaths.enumerated() {
+            let key = ShareConfig.pathKey(for: path)
+            let trackedOverride = trackedMountPoints[share.id]?[key]
+                ?? (index == 0 ? trackedMountPointOverride : nil)
+
+            if let existing = mounter.matchingVolume(
+                for: share,
+                sharePath: path,
+                trackedMountPoint: trackedOverride,
+                among: previouslyMounted
+            ) {
+                let responsive = await mounter.isMountResponsive(at: existing.url, timeoutSeconds: 2.0)
+                if responsive {
+                    alreadyMountedPaths.append(existing.url.path)
+                    continue
+                }
+                if trackedMountPointOverride != nil || trackedMountPoints[share.id]?[key] != nil {
+                    failureMessage = String(localized: "Server is reachable, but the active mount at \(existing.url.path) did not respond.")
+                    break
+                }
             }
-            if trackedMountPointOverride != nil {
-                return ConnectionTestResult(
-                    success: false,
-                    message: String(localized: "Server is reachable, but the active mount at \(existing.url.path) did not respond.")
-                )
+
+            let mountURL = mountURLs[index]
+            let outcome = await mounter.mountShare(
+                url: mountURL,
+                username: username,
+                password: secret,
+                isGuest: share.isGuestOrAnonymous
+            )
+
+            if outcome.status == 0 {
+                for tempMount in outcome.mountPoints {
+                    let standardized = tempMount.standardizedFileURL
+                    let wasAlreadyMounted = previouslyMounted.contains {
+                        $0.url.standardizedFileURL == standardized
+                    } || temporaryMountPoints.contains(standardized)
+                    if !wasAlreadyMounted {
+                        temporaryMountPoints.append(standardized)
+                    }
+                }
+            } else {
+                let errorText = mounter.formatMountError(outcome.status, isGuest: share.isGuestOrAnonymous)
+                if targetPaths.count > 1 && !path.isEmpty {
+                    failureMessage = String(localized: "Mount failed for “\(path)”: \(errorText)")
+                } else {
+                    failureMessage = String(localized: "Mount failed: \(errorText)")
+                }
+                break
             }
         }
 
-        let username: String? = share.isGuestOrAnonymous ? nil : share.trimmedUsername
-        let secret: String? = share.isGuestOrAnonymous ? nil : password
-        let outcome = await mounter.mountShare(
-            url: mountURL,
-            username: username,
-            password: secret,
-            isGuest: share.isGuestOrAnonymous
-        )
+        // Never unmount a volume that existed before the test; NetFS can
+        // return the existing mount point for an already-mounted share.
+        for tempMount in temporaryMountPoints {
+            _ = await mounter.unmountVolume(at: tempMount, forceOnFailure: false)
+        }
 
-        if outcome.status == 0 {
-            for tempMount in outcome.mountPoints {
-                let wasAlreadyMounted = previouslyMounted.contains {
-                    $0.url.standardizedFileURL == tempMount.standardizedFileURL
-                }
-                // Never unmount a volume that existed before the test; NetFS can
-                // return the existing mount point for an already-mounted share.
-                if !wasAlreadyMounted {
-                    _ = await mounter.unmountVolume(at: tempMount, forceOnFailure: false)
-                }
+        if let failureMessage {
+            return ConnectionTestResult(success: false, message: failureMessage)
+        }
+
+        if targetPaths.count == 1 {
+            if let existingPath = alreadyMountedPaths.first {
+                return ConnectionTestResult(
+                    success: true,
+                    message: String(localized: "Reachable and already mounted cleanly at \(existingPath).")
+                )
             }
             return ConnectionTestResult(
                 success: true,
@@ -429,10 +556,9 @@ extension MountEngine {
             )
         }
 
-        let errorText = mounter.formatMountError(outcome.status, isGuest: share.isGuestOrAnonymous)
         return ConnectionTestResult(
-            success: false,
-            message: String(localized: "Mount failed: \(errorText)")
+            success: true,
+            message: String(localized: "Reachable on port \(targetPort) and verified all \(targetPaths.count) paths cleanly via \(share.protocolType.displayName).")
         )
     }
 }

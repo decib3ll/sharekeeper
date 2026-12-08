@@ -8,6 +8,7 @@ final class AppViewModel {
 
     private(set) var shares: [ShareConfig] = []
     private(set) var statuses: [UUID: MountStatus] = [:]
+    private(set) var connectedMountPoints: [UUID: [URL]] = [:]
     private(set) var logs: [LogEntry] = []
     private(set) var preferences = AppPreferences()
     private(set) var networkSummary = String(localized: "Checking network…")
@@ -42,6 +43,17 @@ final class AppViewModel {
         statuses[share.id] ?? .disconnected(lastError: nil)
     }
 
+    func mountPoints(for share: ShareConfig) -> [URL] {
+        let tracked = connectedMountPoints[share.id] ?? []
+        if !tracked.isEmpty {
+            return tracked
+        }
+        if let primary = status(for: share).mountPoint {
+            return [primary]
+        }
+        return []
+    }
+
     // MARK: - Lifecycle
 
     func start() {
@@ -64,6 +76,10 @@ final class AppViewModel {
                 }
                 if self.statuses != snapshot.statuses {
                     self.statuses = snapshot.statuses
+                    changed = true
+                }
+                if self.connectedMountPoints != snapshot.connectedMountPoints {
+                    self.connectedMountPoints = snapshot.connectedMountPoints
                     changed = true
                 }
                 if self.logs != snapshot.logs {
@@ -108,7 +124,7 @@ final class AppViewModel {
     }
 
     func openInFinder(for share: ShareConfig) {
-        if let mountPoint = status(for: share).mountPoint {
+        for mountPoint in mountPoints(for: share) {
             NSWorkspace.shared.open(mountPoint)
         }
     }

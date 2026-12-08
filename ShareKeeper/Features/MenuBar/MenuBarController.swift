@@ -421,9 +421,11 @@ private final class MenuBarPopoverViewController: NSViewController {
 
         for share in viewModel.shares {
             let status = viewModel.status(for: share)
+            let mountPoints = viewModel.mountPoints(for: share)
             let row = MenuBarShareRowView(
                 share: share,
                 status: status,
+                mountPoints: mountPoints,
                 onPrimaryAction: { [weak self] in
                     guard let self else { return }
                     if status.isConnected {
@@ -487,6 +489,7 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
     init(
         share: ShareConfig,
         status: MountStatus,
+        mountPoints: [URL],
         onPrimaryAction: @escaping () -> Void,
         onToggleAction: @escaping () -> Void
     ) {
@@ -499,10 +502,10 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
             standardBorderWidth: 0.5,
             highContrastBorderWidth: 1
         )
-        setup(share: share, status: status)
+        setup(share: share, status: status, mountPoints: mountPoints)
     }
 
-    private func setup(share: ShareConfig, status: MountStatus) {
+    private func setup(share: ShareConfig, status: MountStatus, mountPoints: [URL]) {
 
         let indicatorContainer = NSView()
         indicatorContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -549,8 +552,16 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         topLine.spacing = 6
         topLine.translatesAutoresizingMaskIntoConstraints = false
 
+        let statusDisplayText: String
+        if status.isConnected && mountPoints.count > 1 {
+            let names = mountPoints.map(\.lastPathComponent).joined(separator: ", ")
+            statusDisplayText = String(localized: "Connected (\(names))")
+        } else {
+            statusDisplayText = status.statusText
+        }
+
         let statusLabel = AppKitUI.makeLabel(
-            status.statusText,
+            statusDisplayText,
             font: .systemFont(ofSize: NSFont.smallSystemFontSize),
             color: status.labelTint,
             singleLine: true
@@ -566,7 +577,7 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         primaryClickButton.isBordered = false
         primaryClickButton.isTransparent = true
         primaryClickButton.toolTip = rowHelpText(for: share, status: status)
-        primaryClickButton.setAccessibilityLabel("\(share.effectiveDisplayName), \(status.statusText)")
+        primaryClickButton.setAccessibilityLabel("\(share.effectiveDisplayName), \(statusDisplayText)")
         primaryClickButton.translatesAutoresizingMaskIntoConstraints = false
 
         let toggleButton = NSButton(

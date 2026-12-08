@@ -62,9 +62,23 @@ nonisolated struct NetFSMounter: ShareMounting {
         trackedMountPoint: URL?,
         among volumes: [MountedVolumeInfo]
     ) -> MountedVolumeInfo? {
+        matchingVolume(
+            for: share,
+            sharePath: share.normalizedSharePath,
+            trackedMountPoint: trackedMountPoint,
+            among: volumes
+        )
+    }
+
+    func matchingVolume(
+        for share: ShareConfig,
+        sharePath: String,
+        trackedMountPoint: URL?,
+        among volumes: [MountedVolumeInfo]
+    ) -> MountedVolumeInfo? {
         let expectedHost = share.normalizedHost
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        let expectedPath = share.normalizedSharePath
+        let expectedPath = ShareProtocol.normalizeSharePathInput(sharePath)
 
         if let trackedMountPoint {
             let standardizedTracked = trackedMountPoint.standardizedFileURL
@@ -92,18 +106,62 @@ nonisolated struct NetFSMounter: ShareMounting {
             }
 
             if !expectedPath.isEmpty {
-                let terminal = share.terminalShareSegment
+                let terminal = ShareConfig.terminalSegment(of: expectedPath)
                 let urlMatchesName = volume.url.lastPathComponent.caseInsensitiveCompare(terminal) == .orderedSame
                 let volNameMatches = volume.volumeName?.caseInsensitiveCompare(terminal) == .orderedSame
                 if (urlMatchesName || volNameMatches) && !expectedHost.isEmpty {
                     let fromContainsHost = volume.mountFromLocation?.localizedCaseInsensitiveContains(expectedHost) ?? false
                     let remountContainsHost = volume.remountURL?.host?.localizedCaseInsensitiveCompare(expectedHost) == .orderedSame
-                    return fromContainsHost || remountContainsHost
+                    guard fromContainsHost || remountContainsHost else {
+                        return false
+                    }
+
+                    // Do not fall back to terminal name when the OS explicitly reports a
+                    // conflicting share/subpath (unless the reported path is only the parent share).
+                    let reportedPath = reportedSharePath(for: volume, protocolType: share.protocolType)
+                    if let reportedPath, !reportedPath.isEmpty {
+                        let lowerExpected = expectedPath.lowercased()
+                        let lowerReported = reportedPath.lowercased()
+                        return lowerExpected == lowerReported || lowerExpected.hasPrefix(lowerReported + "/")
+                    }
+                    return true
                 }
             }
 
             return false
         }
+    }
+
+    private func reportedSharePath(for volume: MountedVolumeInfo, protocolType: ShareProtocol) -> String? {
+        if let remountPath = volume.remountURL.map({ ShareProtocol.normalizeSharePathInput($0.path) }),
+           !remountPath.isEmpty {
+            return remountPath
+        }
+        guard let rawLocation = volume.mountFromLocation?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawLocation.isEmpty else {
+            return nil
+        }
+        if rawLocation.contains("://"), let url = URL(string: rawLocation) {
+            let path = ShareProtocol.normalizeSharePathInput(url.path)
+            return path.isEmpty ? nil : path
+        }
+        if protocolType == .nfs, let colonRange = rawLocation.range(of: ":") {
+            let path = ShareProtocol.normalizeSharePathInput(String(rawLocation[colonRange.upperBound...]))
+            return path.isEmpty ? nil : path
+        }
+        var normalized = rawLocation
+        if normalized.hasPrefix("//") {
+            normalized = String(normalized.dropFirst(2))
+        }
+        if let atIndex = normalized.firstIndex(of: "@") {
+            normalized = String(normalized[normalized.index(after: atIndex)...])
+        }
+        let parts = normalized.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count > 1 {
+            let path = ShareProtocol.normalizeSharePathInput(String(parts[1]))
+            return path.isEmpty ? nil : path
+        }
+        return nil
     }
 
     func isMountResponsive(at url: URL, timeoutSeconds: TimeInterval = 2.0) async -> Bool {

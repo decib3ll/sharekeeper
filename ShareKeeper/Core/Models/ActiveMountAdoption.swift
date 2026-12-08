@@ -97,7 +97,7 @@ nonisolated enum ActiveMountInspector {
     static func inspect(
         volumes: [MountedVolumeInfo],
         existingShares: [ShareConfig],
-        trackedMountPoints: [UUID: URL],
+        trackedMountPoints: [UUID: [URL]],
         mounter: any ShareMounting
     ) -> [ActiveMountCandidate] {
         let inspected = volumes.compactMap { volume in
@@ -124,7 +124,7 @@ nonisolated enum ActiveMountInspector {
     static func inspectVolume(
         _ volume: MountedVolumeInfo,
         existingShares: [ShareConfig],
-        trackedMountPoints: [UUID: URL],
+        trackedMountPoints: [UUID: [URL]],
         mounter: any ShareMounting
     ) -> ActiveMountCandidate? {
         guard volume.isLocal != true else {
@@ -163,8 +163,7 @@ nonisolated enum ActiveMountInspector {
         let cleanedHost = ShareProtocol.normalizeHostInput(rawHost)
 
         let portOverride = fromRemount?.portOverride ?? fromLocation?.portOverride
-        let rawPath = firstNonEmpty(fromRemount?.sharePath, fromLocation?.sharePath) ?? ""
-        let normalizedPath = ShareProtocol.normalizeSharePathInput(rawPath)
+        let normalizedPath = preferredSharePath(fromRemount?.sharePath, fromLocation?.sharePath) ?? ""
 
         let rawUsername = firstNonEmpty(fromRemount?.username, fromLocation?.username) ?? ""
         let explicitGuest = (fromRemount?.explicitGuest ?? false) || (fromLocation?.explicitGuest ?? false)
@@ -247,23 +246,36 @@ nonisolated enum ActiveMountInspector {
         for volume: MountedVolumeInfo,
         candidateConfig: ShareConfig?,
         existingShares: [ShareConfig],
-        trackedMountPoints: [UUID: URL],
+        trackedMountPoints: [UUID: [URL]],
         mounter: any ShareMounting
     ) -> ShareConfig? {
-        if let candidateConfig,
-           let keyMatch = existingShares.first(where: { $0.destinationKey == candidateConfig.destinationKey }) {
-            return keyMatch
+        if let candidateConfig {
+            let candidateKeys = Set(candidateConfig.destinationKeys)
+            if let keyMatch = existingShares.first(where: {
+                !Set($0.destinationKeys).isDisjoint(with: candidateKeys)
+            }) {
+                return keyMatch
+            }
         }
 
         let standardizedMount = volume.url.standardizedFileURL
-        if let trackedMatch = existingShares.first(where: {
-            trackedMountPoints[$0.id]?.standardizedFileURL == standardizedMount
+        if let trackedMatch = existingShares.first(where: { share in
+            (trackedMountPoints[share.id] ?? []).contains {
+                $0.standardizedFileURL == standardizedMount
+            }
         }) {
             return trackedMatch
         }
 
-        if let volumeMatch = existingShares.first(where: {
-            !$0.isServerRoot && mounter.matchingVolume(for: $0, trackedMountPoint: nil, among: [volume]) != nil
+        if let volumeMatch = existingShares.first(where: { share in
+            !share.isServerRoot && share.normalizedSharePaths.contains { path in
+                mounter.matchingVolume(
+                    for: share,
+                    sharePath: path,
+                    trackedMountPoint: nil,
+                    among: [volume]
+                ) != nil
+            }
         }) {
             return volumeMatch
         }
@@ -521,6 +533,36 @@ nonisolated enum ActiveMountInspector {
             return lower == "anonymous" || lower == "guest"
         case .nfs, .webdav, .webdavs:
             return lower == "guest" || lower == "anonymous"
+        }
+    }
+
+    private static func preferredSharePath(_ remountPath: String?, _ locationPath: String?) -> String? {
+        let cleanRemount = remountPath
+            .map { ShareProtocol.normalizeSharePathInput($0) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let cleanLocation = locationPath
+            .map { ShareProtocol.normalizeSharePathInput($0) }
+            .flatMap { $0.isEmpty ? nil : $0 }
+
+        switch (cleanRemount, cleanLocation) {
+        case let (.some(remount), .some(location)):
+            let lowerRemount = remount.lowercased()
+            let lowerLocation = location.lowercased()
+            // Some macOS mount reports truncate `remountURL` to the parent share root
+            // (`route`) while `mountFromLocation` keeps the mounted subpath (`route/media`).
+            if lowerLocation.hasPrefix(lowerRemount + "/") {
+                return location
+            }
+            if lowerRemount.hasPrefix(lowerLocation + "/") {
+                return remount
+            }
+            return remount
+        case let (.some(remount), .none):
+            return remount
+        case let (.none, .some(location)):
+            return location
+        case (.none, .none):
+            return nil
         }
     }
 
