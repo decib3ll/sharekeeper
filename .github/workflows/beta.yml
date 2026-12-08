@@ -80,7 +80,14 @@ jobs:
         run: |
           set -euo pipefail
           KEYCHAIN_PASSWORD="$(uuidgen)"
-          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          if ! printf '%s' "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"; then
+            echo "::error::MACOS_CERTIFICATE_P12 is not valid base64."
+            exit 1
+          fi
+          if [ ! -s "$RUNNER_TEMP/certificate.p12" ]; then
+            echo "::error::MACOS_CERTIFICATE_P12 decoded to an empty file."
+            exit 1
+          fi
 
           security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
           security set-keychain-settings -lut 21600 build.keychain
@@ -117,7 +124,7 @@ jobs:
             identity="$(printf '%s\n' "$identities" | sed -n '1p')"
           fi
           if [ -z "$identity" ]; then
-            echo "::error::No usable code-signing identity was imported. Check that MACOS_CERTIFICATE_P12 contains a certificate and its private key, and that MACOS_CERTIFICATE_PASSWORD is correct."
+            echo "::error::No usable code-signing identity was imported. Check that MACOS_CERTIFICATE_P12 is a base64-encoded .p12 containing the certificate and its private key, and that MACOS_CERTIFICATE_PASSWORD is correct."
             exit 1
           fi
           echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
