@@ -82,8 +82,9 @@ jobs:
 
           EXISTING_KEYCHAINS=()
           while IFS= read -r keychain; do
-            EXISTING_KEYCHAINS+=("$keychain")
-          done < <(security list-keychains -d user | tr -d '"')
+            keychain="$(printf '%s' "$keychain" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//')"
+            [ -n "$keychain" ] && EXISTING_KEYCHAINS+=("$keychain")
+          done < <(security list-keychains -d user)
           security list-keychains -d user -s build.keychain "${EXISTING_KEYCHAINS[@]}"
 
           echo "Code-signing identities in build.keychain:"
@@ -97,11 +98,16 @@ jobs:
             if printf '%s\n' "$identities" | grep -Fx "${MACOS_SIGNING_IDENTITY}" >/dev/null; then
               identity="$MACOS_SIGNING_IDENTITY"
             else
-              echo "::warning::MACOS_SIGNING_IDENTITY does not match an imported certificate; using the first imported identity."
+              echo "::warning::MACOS_SIGNING_IDENTITY does not match an identity listed by security; falling back to the imported certificate."
             fi
           fi
           if [ -z "$identity" ]; then
             identity="$(printf '%s\n' "$identities" | sed -n '1p')"
+          fi
+          if [ -z "$identity" ]; then
+            # find-identity may omit a self-signed certificate on a clean runner.
+            identity="$(security find-certificate -a build.keychain 2>/dev/null \
+              | sed -n 's/.*"labl"<blob>="\(.*\)"/\1/p' | head -n1)"
           fi
           if [ -z "$identity" ]; then
             echo "::error::No usable code-signing identity was imported. Check that MACOS_CERTIFICATE_P12 is a base64-encoded .p12 containing the certificate and its private key, and that MACOS_CERTIFICATE_PASSWORD is correct."
