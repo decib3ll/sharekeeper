@@ -7,7 +7,7 @@ name: Release
 #   COPILOT_GITHUB_TOKEN        PAT with Copilot Requests permission (defaults to github.token)
 #   MACOS_CERTIFICATE_P12       Base64-encoded .p12 code-signing certificate
 #   MACOS_CERTIFICATE_PASSWORD  Password for the .p12
-#   MACOS_SIGNING_IDENTITY      Certificate identity name (default: ShareKeeper Signing)
+#   MACOS_SIGNING_IDENTITY      Certificate identity name (default: first imported identity)
 #
 # Without MACOS_CERTIFICATE_P12 the build is ad-hoc signed.
 #
