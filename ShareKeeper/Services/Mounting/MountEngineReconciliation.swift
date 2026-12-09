@@ -516,9 +516,7 @@ extension MountEngine {
 
         if record.isExhausted {
             let limit = currentShare.retryPolicy.maxAttempts ?? record.attempt
-            let limitMessage = limit == 1
-                ? String(localized: "\(reason) Automatic retry limit reached (1 retry).")
-                : String(localized: "\(reason) Automatic retry limit reached (\(limit) retries).")
+            let limitMessage = String(localized: "\(reason) Automatic retry limit reached (\(limit) retries).")
             let limitDiagnostic = DiagnosticClassifier.retryLimitDiagnostic(
                 for: currentShare,
                 attemptCount: limit,

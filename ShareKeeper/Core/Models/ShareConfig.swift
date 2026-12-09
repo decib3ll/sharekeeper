@@ -128,9 +128,7 @@ nonisolated struct ShareRetryPolicy: Equatable, Hashable, Codable, Sendable {
         let limitSuffix: String
         if let maxAttempts {
             let clamped = Self.clampedAttempts(maxAttempts)
-            limitSuffix = clamped == 1
-                ? String(localized: " (stops after 1 retry)")
-                : String(localized: " (stops after \(clamped) retries)")
+            limitSuffix = String(localized: " (stops after \(clamped) retries)")
         } else {
             limitSuffix = String(localized: " until connected")
         }

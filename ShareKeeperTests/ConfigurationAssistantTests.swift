@@ -485,6 +485,236 @@ struct ConfigurationAssistantTests {
         await fixture.teardown(assistant)
     }
 
+    @Test @MainActor func bonjourCandidateWithMultiplePathsSelectsTogglesAndMountsAtOnce() async throws {
+        let fixture = try Fixture(name: "AssistantBonjourMultiPath")
+        try await fixture.start()
+
+        let studioNAS = DiscoveredServer(
+            protocolType: .smb,
+            host: "studio-nas.local",
+            port: 445,
+            instanceName: "Studio NAS",
+            candidatePaths: ["Media", "Backups", "Public"]
+        )
+
+        fixture.mounter.configureMountResult(
+            status: 0,
+            mountPoints: [URL(fileURLWithPath: "/Volumes/Media")],
+            forSharePath: "Media"
+        )
+        fixture.mounter.configureMountResult(
+            status: 0,
+            mountPoints: [URL(fileURLWithPath: "/Volumes/Public")],
+            forSharePath: "Public"
+        )
+        fixture.discoverer.setOnStart {
+            [.found(studioNAS)]
+        }
+
+        let assistant = fixture.makeAssistant()
+        assistant.showForTesting()
+
+        try await waitUntil(description: "SMB server appears with 3 candidate paths") {
+            assistant.mergedSnapshot.liveCandidates.first?.availableCandidatePaths == ["Media", "Backups", "Public"]
+        }
+
+        assistant.selectServerForTesting(discoveryKey: studioNAS.discoveryKey)
+        #expect(assistant.selectedCountForTesting == 1)
+        #expect(assistant.selectedSharePathsForTesting(discoveryKey: studioNAS.discoveryKey) == ["Media", "Backups", "Public"])
+        #expect(assistant.footerStatusForTesting == "1 server selected (3 paths)")
+
+        assistant.toggleCandidatePathForTesting("Backups", discoveryKey: studioNAS.discoveryKey, selected: false)
+        #expect(assistant.selectedSharePathsForTesting(discoveryKey: studioNAS.discoveryKey) == ["Media", "Public"])
+        #expect(assistant.footerStatusForTesting == "1 server selected (2 paths)")
+
+        let result = try #require(await assistant.addSelectedForTesting())
+        #expect(result.addedCount == 1)
+        #expect(result.activeCount == 1)
+        #expect(result.pausedCount == 0)
+
+        let persisted = try await fixture.harness.configStore.loadShares()
+        let saved = try #require(persisted.first)
+        #expect(saved.sharePaths == ["Media", "Public"])
+        #expect(saved.effectiveDisplayName == "Studio NAS (Media, Public)")
+
+        try await waitUntil(description: "reconcile mounts both selected paths for the new share") {
+            let snapshot = await fixture.harness.currentSnapshot()
+            let mounted = Set(snapshot.connectedMountPoints[saved.id] ?? [])
+            return mounted == Set([
+                URL(fileURLWithPath: "/Volumes/Media").standardizedFileURL,
+                URL(fileURLWithPath: "/Volumes/Public").standardizedFileURL
+            ])
+        }
+
+        await fixture.teardown(assistant)
+    }
+
+    @Test @MainActor func smbSharePickerProbeReturningMultiplePathsSelectsUnconfiguredPathsAndMountsAll() async throws {
+        let fixture = try Fixture(name: "AssistantSMBMultiPathProbe")
+        let alreadyConfiguredPublic = makeTestShare(
+            displayName: "Picker Public",
+            protocolType: .smb,
+            host: "picker-nas.local",
+            sharePaths: ["Public"],
+            isGuestOrAnonymous: true
+        )
+        try await fixture.harness.configStore.saveShares([alreadyConfiguredPublic])
+        fixture.mounter.configureMountResult(
+            status: 0,
+            mountPoints: [URL(fileURLWithPath: "/Volumes/Public")],
+            forSharePath: "Public"
+        )
+        try await fixture.start()
+
+        let nas = DiscoveredServer(
+            protocolType: .smb,
+            host: "picker-nas.local",
+            port: 445,
+            instanceName: "Picker NAS"
+        )
+        let probePublic = URL(fileURLWithPath: "/Volumes/Public")
+        let probeMedia = URL(fileURLWithPath: "/Volumes/Media")
+        let probeBackups = URL(fileURLWithPath: "/Volumes/Backups")
+
+        fixture.mounter.setMountHandler { call in
+            guard call.url.host == "picker-nas.local" else {
+                return MountAttemptOutcome(status: ENOENT, mountPoints: [])
+            }
+            let path = call.url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if path.isEmpty {
+                return MountAttemptOutcome(status: 0, mountPoints: [probePublic, probeMedia, probeBackups])
+            }
+            return MountAttemptOutcome(status: 0, mountPoints: [URL(fileURLWithPath: "/Volumes/\(path)")])
+        }
+        fixture.discoverer.setOnStart {
+            [.found(nas)]
+        }
+
+        let assistant = fixture.makeAssistant()
+        assistant.showForTesting()
+
+        try await waitUntil(description: "SMB server appears without initial hints") {
+            assistant.mergedSnapshot.liveCandidates.count == 1
+        }
+
+        assistant.probeServerForTesting(discoveryKey: nas.discoveryKey)
+
+        try await waitUntil(description: "SMB probe returns multiple paths and selects unconfigured ones") {
+            let paths = assistant.selectedSharePathsForTesting(discoveryKey: nas.discoveryKey)
+            return paths == ["Media", "Backups"] && assistant.selectedCountForTesting == 1
+        }
+
+        let feedback = try #require(assistant.probeFeedbackForTesting(discoveryKey: nas.discoveryKey))
+        #expect(feedback.isSuccess == true)
+        #expect(feedback.message.contains("Media"))
+        #expect(feedback.message.contains("Backups"))
+
+        // Only Media & Backups were newly mounted by the probe (Public was already mounted by reconcile),
+        // and temporary probe mounts must be unmounted cleanly.
+        let unmounted = fixture.mounter.recordedUnmountCalls()
+        #expect(unmounted.contains(probeMedia.standardizedFileURL))
+        #expect(unmounted.contains(probeBackups.standardizedFileURL))
+
+        let result = try #require(await assistant.addSelectedForTesting())
+        #expect(result.addedCount == 1)
+        #expect(result.activeCount == 1)
+
+        let persisted = try await fixture.harness.configStore.loadShares()
+        let added = try #require(persisted.first { $0.id != alreadyConfiguredPublic.id })
+        #expect(added.sharePaths == ["Media", "Backups"])
+        #expect(added.effectiveDisplayName == "Picker NAS (Media, Backups)")
+
+        try await waitUntil(description: "both probed SMB share paths mount") {
+            let snapshot = await fixture.harness.currentSnapshot()
+            let mounted = Set(snapshot.connectedMountPoints[added.id] ?? [])
+            return mounted == Set([
+                probeMedia.standardizedFileURL,
+                probeBackups.standardizedFileURL
+            ])
+        }
+
+        await fixture.teardown(assistant)
+    }
+
+    @Test @MainActor func manualMultiPathAndWebDAVProbeSelectAndMountMultiplePathsAtOnce() async throws {
+        let fixture = try Fixture(name: "AssistantWebDAVMultiPath")
+        try await fixture.start()
+
+        let davServer = DiscoveredServer(
+            protocolType: .webdav,
+            host: "dav.local",
+            port: 8080,
+            instanceName: "Team DAV"
+        )
+
+        fixture.mounter.configureMountResult(
+            status: 0,
+            mountPoints: [URL(fileURLWithPath: "/Volumes/dav-Common")],
+            forSharePath: "dav/Common"
+        )
+        fixture.mounter.configureMountResult(
+            status: 0,
+            mountPoints: [URL(fileURLWithPath: "/Volumes/dav-Inbox")],
+            forSharePath: "dav/Inbox"
+        )
+        fixture.mounter.configureMountResult(
+            status: 0,
+            mountPoints: [URL(fileURLWithPath: "/Volumes/dav-Archive")],
+            forSharePath: "dav/Archive"
+        )
+        fixture.discoverer.setOnStart {
+            [.found(davServer)]
+        }
+
+        let assistant = fixture.makeAssistant()
+        assistant.showForTesting()
+
+        try await waitUntil(description: "WebDAV server appears") {
+            assistant.mergedSnapshot.liveCandidates.count == 1
+        }
+
+        assistant.addManualPathsForTesting("/dav/Common/", discoveryKey: davServer.discoveryKey)
+        #expect(assistant.selectedCountForTesting == 1)
+        #expect(assistant.selectedSharePathsForTesting(discoveryKey: davServer.discoveryKey) == ["dav/Common"])
+
+        // Enter multiple comma-separated paths in the draft box and probe them at once.
+        assistant.setDraftPathInputForTesting("dav/Inbox, dav/Archive", discoveryKey: davServer.discoveryKey)
+        assistant.probeServerForTesting(discoveryKey: davServer.discoveryKey)
+
+        try await waitUntil(description: "WebDAV multi-path probe records and checks drafted subpaths") {
+            assistant.selectedSharePathsForTesting(discoveryKey: davServer.discoveryKey)
+                == ["dav/Common", "dav/Inbox", "dav/Archive"]
+                && assistant.probeFeedbackForTesting(discoveryKey: davServer.discoveryKey)?.isSuccess == true
+        }
+
+        // Probed paths should also have been persisted to the discovery cache hints.
+        let cached = try await fixture.cacheStore.loadEntries()
+        let cachedEntry = try #require(cached.first { $0.discoveryKey == davServer.discoveryKey })
+        #expect(cachedEntry.candidatePaths.contains("dav/Inbox"))
+        #expect(cachedEntry.candidatePaths.contains("dav/Archive"))
+
+        let result = try #require(await assistant.addSelectedForTesting())
+        #expect(result.addedCount == 1)
+        #expect(result.activeCount == 1)
+
+        let persisted = try await fixture.harness.configStore.loadShares()
+        let saved = try #require(persisted.first)
+        #expect(saved.sharePaths == ["dav/Common", "dav/Inbox", "dav/Archive"])
+        #expect(saved.effectiveDisplayName == "Team DAV (dav/Common, dav/Inbox, dav/Archive)")
+
+        try await waitUntil(description: "all 3 WebDAV paths mount") {
+            let snapshot = await fixture.harness.currentSnapshot()
+            let mounted = Set(snapshot.connectedMountPoints[saved.id] ?? [])
+            return mounted == Set([
+                URL(fileURLWithPath: "/Volumes/dav-Common").standardizedFileURL,
+                URL(fileURLWithPath: "/Volumes/dav-Inbox").standardizedFileURL,
+                URL(fileURLWithPath: "/Volumes/dav-Archive").standardizedFileURL
+            ])
+        }
+
+        await fixture.teardown(assistant)
+    }
+
     @Test func reconciliationGateRunExclusiveSerializesWithReconciliationPasses() async throws {
         let gate = ReconciliationGate()
         let passEntered = SignalGate()

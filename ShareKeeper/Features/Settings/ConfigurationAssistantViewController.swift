@@ -2,7 +2,7 @@ import AppKit
 
 /// Unified modal sheet ("Add Shares") that discovers SMB and WebDAV servers via Bonjour,
 /// merges them with currently mounted volumes and persisted `DiscoveryCache.json` entries,
-/// allows path picking/probing or manual path entry, and lets the user batch-select shares.
+/// allows multi-path selection, probing, or manual path entry, and lets the user batch-select shares.
 @MainActor
 final class ConfigurationAssistantViewController: NSViewController, NSTextFieldDelegate {
     enum ScanBannerState: Equatable {
@@ -44,7 +44,7 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
     private struct ServerRowControls {
         let discoveryKey: String
         let pathField: NSTextField
-        let pathPopUp: NSPopUpButton?
+        let addPathButton: NSButton
         let probeButton: NSButton
         let probeSpinner: NSProgressIndicator
         let feedbackLabel: NSTextField
@@ -81,11 +81,15 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
     )
 
     private var selectedTargets: Set<SelectionTarget> = []
-    private var editedSharePathsByKey: [String: String] = [:]
+    private var selectedPathsByKey: [String: [String]] = [:]
+    private var customizedPathSelectionKeys: Set<String> = []
+    private var customAddedPathsByKey: [String: [String]] = [:]
+    private var manualDraftPathByKey: [String: String] = [:]
     private var extraHintPathsByKey: [String: [String]] = [:]
     private var probeFeedbackByKey: [String: RowProbeFeedback] = [:]
     private var activeProbeKeys: Set<String> = []
     private var serverRowControlsByKey: [String: ServerRowControls] = [:]
+    private var pathCheckboxTargetsByControlID: [ObjectIdentifier: (discoveryKey: String, path: String)] = [:]
 
     private var hostCredentialsByHostKey: [String: HostCredential] = [:]
     private var promptedHostKeys: Set<String> = []
@@ -346,23 +350,71 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
         summaryTitleLabel.stringValue
     }
 
+    var footerStatusForTesting: String {
+        footerStatusLabel.stringValue
+    }
+
+    func probeFeedbackForTesting(discoveryKey: String) -> (isSuccess: Bool, message: String)? {
+        probeFeedbackByKey[discoveryKey].map { ($0.isSuccess, $0.message) }
+    }
+
     func setSharePathForTesting(_ path: String, discoveryKey: String) {
-        editedSharePathsByKey[discoveryKey] = path
+        let parsed = Self.parseSharePathInputList(path)
+        setSharePathsForTesting(parsed, discoveryKey: discoveryKey)
+    }
+
+    func setSharePathsForTesting(_ paths: [String], discoveryKey: String) {
+        let normalized = DiscoveryKey.normalizePathHints(paths)
+        customizedPathSelectionKeys.insert(discoveryKey)
+        selectedPathsByKey[discoveryKey] = normalized
+        if !normalized.isEmpty {
+            let existingCustom = customAddedPathsByKey[discoveryKey] ?? []
+            customAddedPathsByKey[discoveryKey] = DiscoveryKey.normalizePathHints(existingCustom + normalized)
+        }
+        manualDraftPathByKey[discoveryKey] = ""
+        rebuildSections()
+    }
+
+    func addManualPathsForTesting(_ rawInput: String, discoveryKey: String) {
+        manualDraftPathByKey[discoveryKey] = rawInput
+        if let candidate = candidate(forDiscoveryKey: discoveryKey) {
+            commitManualDraftPaths(for: candidate)
+        }
+    }
+
+    func toggleCandidatePathForTesting(_ path: String, discoveryKey: String, selected: Bool) {
+        guard let candidate = candidate(forDiscoveryKey: discoveryKey) else { return }
+        setCandidatePathSelected(path, selected: selected, for: candidate)
+    }
+
+    func selectedSharePathsForTesting(discoveryKey: String) -> [String] {
+        guard let candidate = candidate(forDiscoveryKey: discoveryKey) else {
+            return selectedPathsByKey[discoveryKey] ?? []
+        }
+        return resolvedSharePaths(for: candidate)
+    }
+
+    func setDraftPathInputForTesting(_ rawInput: String, discoveryKey: String) {
+        manualDraftPathByKey[discoveryKey] = rawInput
         if let controls = serverRowControlsByKey[discoveryKey] {
-            controls.pathField.stringValue = path
+            controls.pathField.stringValue = rawInput
+            controls.addPathButton.isEnabled = !rawInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         updateFooter()
     }
 
     func selectServerForTesting(discoveryKey: String, selected: Bool = true) {
-        let target = SelectionTarget.server(discoveryKey: discoveryKey)
-        if selected {
-            selectedTargets.insert(target)
+        if let candidate = candidate(forDiscoveryKey: discoveryKey) {
+            setServerSelection(selected, for: candidate)
         } else {
-            selectedTargets.remove(target)
+            let target = SelectionTarget.server(discoveryKey: discoveryKey)
+            if selected {
+                selectedTargets.insert(target)
+            } else {
+                selectedTargets.remove(target)
+            }
+            rebuildSections()
         }
-        rebuildSections()
-        updateFooter()
     }
 
     func selectMountedForTesting(id: String, selected: Bool = true) {
@@ -373,11 +425,10 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
             selectedTargets.remove(target)
         }
         rebuildSections()
-        updateFooter()
     }
 
     func probeServerForTesting(discoveryKey: String) {
-        guard let candidate = (mergedSnapshot.liveCandidates + mergedSnapshot.cachedCandidates).first(where: { $0.discoveryKey == discoveryKey }) else {
+        guard let candidate = candidate(forDiscoveryKey: discoveryKey) else {
             return
         }
         startProbe(for: candidate)
@@ -630,7 +681,184 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
                 return validServerKeys.contains(key)
             }
         }
+
+        let configuredKeys = configuredDestinationKeys()
+        for candidate in (mergedSnapshot.liveCandidates + mergedSnapshot.cachedCandidates) where candidate.isSelectable {
+            let key = candidate.discoveryKey
+            if let existingCustom = customAddedPathsByKey[key] {
+                customAddedPathsByKey[key] = existingCustom.filter {
+                    !isPathConfigured($0, on: candidate, configuredKeys: configuredKeys)
+                }
+            }
+            if let existingSelected = selectedPathsByKey[key] {
+                selectedPathsByKey[key] = existingSelected.filter {
+                    !isPathConfigured($0, on: candidate, configuredKeys: configuredKeys)
+                }
+            }
+        }
+
         updateFooter()
+    }
+
+    // MARK: - Path & Selection Helpers
+
+    static func parseSharePathInputList(_ raw: String) -> [String] {
+        let fragments = raw
+            .split(whereSeparator: { $0 == "," || $0 == "\n" || $0 == "\r" })
+            .map(String.init)
+        return DiscoveryKey.normalizePathHints(fragments)
+    }
+
+    private func candidate(forDiscoveryKey key: String) -> DiscoveredServerCandidate? {
+        (mergedSnapshot.liveCandidates + mergedSnapshot.cachedCandidates).first { $0.discoveryKey == key }
+    }
+
+    private func configuredDestinationKeys() -> Set<String> {
+        Set(viewModel.shares.flatMap(\.destinationKeys))
+    }
+
+    private func isPathConfigured(
+        _ path: String,
+        on candidate: DiscoveredServerCandidate,
+        configuredKeys: Set<String>? = nil
+    ) -> Bool {
+        let keys = configuredKeys ?? configuredDestinationKeys()
+        let destKey = DiscoveryMerge.canonicalDestinationKey(
+            protocolType: candidate.protocolType,
+            host: candidate.host,
+            port: candidate.effectivePort,
+            sharePath: path
+        )
+        return keys.contains(destKey)
+    }
+
+    private func allKnownAvailablePaths(for candidate: DiscoveredServerCandidate) -> [String] {
+        let key = candidate.discoveryKey
+        let configuredKeys = configuredDestinationKeys()
+        let custom = customAddedPathsByKey[key] ?? []
+        let merged = DiscoveryKey.normalizePathHints(candidate.availableCandidatePaths + custom)
+        return merged.filter { !isPathConfigured($0, on: candidate, configuredKeys: configuredKeys) }
+    }
+
+    private func checkedChecklistPaths(for candidate: DiscoveredServerCandidate) -> [String] {
+        let key = candidate.discoveryKey
+        let available = allKnownAvailablePaths(for: candidate)
+        let configuredKeys = configuredDestinationKeys()
+
+        if customizedPathSelectionKeys.contains(key) {
+            let stored = selectedPathsByKey[key] ?? []
+            return DiscoveryKey.normalizePathHints(stored).filter {
+                !isPathConfigured($0, on: candidate, configuredKeys: configuredKeys)
+            }
+        }
+
+        if selectedTargets.contains(.server(discoveryKey: key)) {
+            return available
+        }
+
+        return []
+    }
+
+    private func resolvedSharePaths(for candidate: DiscoveredServerCandidate) -> [String] {
+        let key = candidate.discoveryKey
+        let checked = checkedChecklistPaths(for: candidate)
+        let draft = Self.parseSharePathInputList(manualDraftPathByKey[key] ?? "")
+        return DiscoveryKey.normalizePathHints(checked + draft)
+    }
+
+    private func setServerSelection(_ selected: Bool, for candidate: DiscoveredServerCandidate) {
+        let key = candidate.discoveryKey
+        let target = SelectionTarget.server(discoveryKey: key)
+        if selected {
+            selectedTargets.insert(target)
+            let available = allKnownAvailablePaths(for: candidate)
+            let currentChecked = checkedChecklistPaths(for: candidate)
+            let draft = Self.parseSharePathInputList(manualDraftPathByKey[key] ?? "")
+            if currentChecked.isEmpty && draft.isEmpty && !available.isEmpty {
+                customizedPathSelectionKeys.insert(key)
+                selectedPathsByKey[key] = available
+            }
+        } else {
+            selectedTargets.remove(target)
+            customizedPathSelectionKeys.insert(key)
+            selectedPathsByKey[key] = []
+        }
+        rebuildSections()
+    }
+
+    private func setCandidatePathSelected(
+        _ path: String,
+        selected: Bool,
+        for candidate: DiscoveredServerCandidate
+    ) {
+        let key = candidate.discoveryKey
+        let clean = ShareProtocol.normalizeSharePathInput(path)
+        guard !clean.isEmpty else { return }
+
+        var updated = checkedChecklistPaths(for: candidate)
+        let targetPathKey = ShareConfig.pathKey(for: clean)
+
+        if selected {
+            if !updated.contains(where: { ShareConfig.pathKey(for: $0) == targetPathKey }) {
+                updated.append(clean)
+            }
+            customizedPathSelectionKeys.insert(key)
+            selectedPathsByKey[key] = DiscoveryKey.normalizePathHints(updated)
+            selectedTargets.insert(.server(discoveryKey: key))
+        } else {
+            updated.removeAll { ShareConfig.pathKey(for: $0) == targetPathKey }
+            customizedPathSelectionKeys.insert(key)
+            selectedPathsByKey[key] = updated
+            let draft = Self.parseSharePathInputList(manualDraftPathByKey[key] ?? "")
+            if updated.isEmpty && draft.isEmpty {
+                selectedTargets.remove(.server(discoveryKey: key))
+            }
+        }
+        rebuildSections()
+    }
+
+    private func commitManualDraftPaths(for candidate: DiscoveredServerCandidate) {
+        let key = candidate.discoveryKey
+        let rawDraft = manualDraftPathByKey[key] ?? ""
+        let parsed = Self.parseSharePathInputList(rawDraft)
+        guard !parsed.isEmpty else { return }
+
+        let configuredKeys = configuredDestinationKeys()
+        var addedNew: [String] = []
+        var alreadyConfigured: [String] = []
+        for path in parsed {
+            if isPathConfigured(path, on: candidate, configuredKeys: configuredKeys) {
+                alreadyConfigured.append(path)
+            } else {
+                addedNew.append(path)
+            }
+        }
+
+        manualDraftPathByKey[key] = ""
+
+        if !addedNew.isEmpty {
+            let existingCustom = customAddedPathsByKey[key] ?? []
+            customAddedPathsByKey[key] = DiscoveryKey.normalizePathHints(existingCustom + addedNew)
+
+            let currentSelected = selectedTargets.contains(.server(discoveryKey: key))
+                ? checkedChecklistPaths(for: candidate)
+                : (selectedPathsByKey[key] ?? [])
+            customizedPathSelectionKeys.insert(key)
+            selectedPathsByKey[key] = DiscoveryKey.normalizePathHints(currentSelected + addedNew)
+            selectedTargets.insert(.server(discoveryKey: key))
+        }
+
+        if !alreadyConfigured.isEmpty {
+            let duplicateList = alreadyConfigured.joined(separator: ", ")
+            probeFeedbackByKey[key] = RowProbeFeedback(
+                isSuccess: false,
+                message: String(localized: "Already configured in ShareKeeper: \(duplicateList)")
+            )
+        } else if probeFeedbackByKey[key]?.isSuccess == false {
+            probeFeedbackByKey.removeValue(forKey: key)
+        }
+
+        rebuildSections()
     }
 
     // MARK: - Layout & Section Building
@@ -965,6 +1193,7 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
             subview.removeFromSuperview()
         }
         serverRowControlsByKey.removeAll()
+        pathCheckboxTargetsByControlID.removeAll()
 
         if let batchResult {
             updateSummaryBanner(for: batchResult)
@@ -1289,10 +1518,11 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
             ? String(localized: "Already Added")
             : (isStaleSection ? candidate.lastSeenBadgeText(formattedWith: Self.lastSeenFormatter) : nil)
 
+        let currentSelectedPaths = resolvedSharePaths(for: candidate)
         var accessibilityParts: [String] = [
             candidate.displayTitle,
             candidate.protocolType.displayName,
-            candidate.destinationSummary(sharePath: resolvedSharePath(for: candidate))
+            candidate.destinationSummary(sharePaths: currentSelectedPaths)
         ]
         if let badgeText {
             accessibilityParts.append(badgeText)
@@ -1391,11 +1621,27 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
         topLine.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
 
         if candidate.isSelectable {
+            let availablePaths = allKnownAvailablePaths(for: candidate)
+            let checkedKeys = Set(checkedChecklistPaths(for: candidate).map(ShareConfig.pathKey(for:)))
+
+            if !availablePaths.isEmpty {
+                let checklistSection = makePathChecklistView(
+                    for: candidate,
+                    availablePaths: availablePaths,
+                    checkedPathKeys: checkedKeys
+                )
+                rowStack.addArrangedSubview(checklistSection)
+                checklistSection.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
+            }
+
             let controlsContainer = NSView()
             controlsContainer.translatesAutoresizingMaskIntoConstraints = false
 
+            let pathTitleText = availablePaths.isEmpty
+                ? candidate.protocolType.sharePathLabel
+                : String(localized: "Add Path")
             let pathTitle = AppKitUI.makeLabel(
-                candidate.protocolType.sharePathLabel,
+                pathTitleText,
                 font: Design.Typography.secondary,
                 color: .secondaryLabelColor,
                 singleLine: true
@@ -1403,15 +1649,31 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
             pathTitle.setAccessibilityElement(false)
             pathTitle.setContentHuggingPriority(.required, for: .horizontal)
 
+            let draftText = manualDraftPathByKey[key] ?? ""
             let pathField = NSTextField()
             pathField.controlSize = .small
             pathField.font = Design.Typography.secondary
-            pathField.placeholderString = candidate.protocolType.sharePathPlaceholder
-            pathField.stringValue = resolvedSharePath(for: candidate)
+            pathField.placeholderString = availablePaths.isEmpty
+                ? String(localized: "\(candidate.protocolType.sharePathPlaceholder) (comma-separated for multiple)")
+                : String(localized: "Add another path (comma-separated supported)")
+            pathField.stringValue = draftText
             pathField.delegate = self
             pathField.identifier = NSUserInterfaceItemIdentifier(key)
-            pathField.setAccessibilityTitle("\(candidate.displayTitle) \(candidate.protocolType.sharePathLabel)")
+            pathField.setAccessibilityTitle("\(candidate.displayTitle) \(pathTitleText)")
             pathField.translatesAutoresizingMaskIntoConstraints = false
+
+            let addPathButton = NSButton(
+                title: String(localized: "Add"),
+                target: self,
+                action: #selector(addManualPathClicked(_:))
+            )
+            addPathButton.controlSize = .small
+            addPathButton.bezelStyle = .rounded
+            addPathButton.identifier = NSUserInterfaceItemIdentifier(key)
+            addPathButton.isEnabled = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            addPathButton.setAccessibilityLabel(String(localized: "Add path to \(candidate.displayTitle)"))
+            addPathButton.setContentHuggingPriority(.required, for: .horizontal)
+            addPathButton.translatesAutoresizingMaskIntoConstraints = false
 
             let probeTitle = candidate.protocolType == .smb
                 ? String(localized: "List Shares…")
@@ -1436,32 +1698,11 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
 
             controlsContainer.addSubview(pathTitle)
             controlsContainer.addSubview(pathField)
+            controlsContainer.addSubview(addPathButton)
             controlsContainer.addSubview(probeButton)
             controlsContainer.addSubview(probeSpinner)
 
-            var pathPopUp: NSPopUpButton?
-            let hints = candidate.availableCandidatePaths.isEmpty
-                ? candidate.candidatePaths
-                : candidate.availableCandidatePaths
-            if hints.count > 1 {
-                let popUp = NSPopUpButton()
-                popUp.controlSize = .small
-                popUp.identifier = NSUserInterfaceItemIdentifier(key)
-                popUp.target = self
-                popUp.action = #selector(candidatePathPicked(_:))
-                popUp.addItems(withTitles: hints)
-                if let selectedIndex = hints.firstIndex(where: {
-                    $0.caseInsensitiveCompare(pathField.stringValue) == .orderedSame
-                }) {
-                    popUp.selectItem(at: selectedIndex)
-                }
-                popUp.setAccessibilityLabel(String(localized: "Discovered paths for \(candidate.displayTitle)"))
-                popUp.translatesAutoresizingMaskIntoConstraints = false
-                controlsContainer.addSubview(popUp)
-                pathPopUp = popUp
-            }
-
-            var controlConstraints: [NSLayoutConstraint] = [
+            NSLayoutConstraint.activate([
                 pathTitle.leadingAnchor.constraint(equalTo: controlsContainer.leadingAnchor, constant: 22),
                 pathTitle.centerYAnchor.constraint(equalTo: pathField.centerYAnchor),
 
@@ -1469,29 +1710,20 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
                 pathField.topAnchor.constraint(equalTo: controlsContainer.topAnchor),
                 pathField.bottomAnchor.constraint(equalTo: controlsContainer.bottomAnchor),
                 pathField.widthAnchor.constraint(greaterThanOrEqualToConstant: Design.FieldWidth.minimumText),
+                pathField.trailingAnchor.constraint(lessThanOrEqualTo: addPathButton.leadingAnchor, constant: -Design.Spacing.snug),
 
-                probeButton.trailingAnchor.constraint(equalTo: controlsContainer.trailingAnchor),
-                probeButton.centerYAnchor.constraint(equalTo: pathField.centerYAnchor),
+                addPathButton.trailingAnchor.constraint(equalTo: probeSpinner.leadingAnchor, constant: -Design.Spacing.snug),
+                addPathButton.centerYAnchor.constraint(equalTo: pathField.centerYAnchor),
 
                 probeSpinner.trailingAnchor.constraint(equalTo: probeButton.leadingAnchor, constant: -Design.Spacing.snug),
                 probeSpinner.centerYAnchor.constraint(equalTo: pathField.centerYAnchor),
                 probeSpinner.widthAnchor.constraint(equalToConstant: Design.Icon.frameField),
-                probeSpinner.heightAnchor.constraint(equalToConstant: Design.Icon.frameField)
-            ]
+                probeSpinner.heightAnchor.constraint(equalToConstant: Design.Icon.frameField),
 
-            if let pathPopUp {
-                controlConstraints.append(contentsOf: [
-                    pathPopUp.leadingAnchor.constraint(equalTo: pathField.trailingAnchor, constant: Design.Spacing.snug),
-                    pathPopUp.centerYAnchor.constraint(equalTo: pathField.centerYAnchor),
-                    pathPopUp.trailingAnchor.constraint(lessThanOrEqualTo: probeSpinner.leadingAnchor, constant: -Design.Spacing.snug)
-                ])
-            } else {
-                controlConstraints.append(
-                    pathField.trailingAnchor.constraint(lessThanOrEqualTo: probeSpinner.leadingAnchor, constant: -Design.Spacing.snug)
-                )
-            }
+                probeButton.trailingAnchor.constraint(equalTo: controlsContainer.trailingAnchor),
+                probeButton.centerYAnchor.constraint(equalTo: pathField.centerYAnchor)
+            ])
 
-            NSLayoutConstraint.activate(controlConstraints)
             rowStack.addArrangedSubview(controlsContainer)
             controlsContainer.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
 
@@ -1511,7 +1743,7 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
             serverRowControlsByKey[key] = ServerRowControls(
                 discoveryKey: key,
                 pathField: pathField,
-                pathPopUp: pathPopUp,
+                addPathButton: addPathButton,
                 probeButton: probeButton,
                 probeSpinner: probeSpinner,
                 feedbackLabel: feedbackLabel
@@ -1519,6 +1751,165 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
         }
 
         return rowStack
+    }
+
+    private func makePathChecklistView(
+        for candidate: DiscoveredServerCandidate,
+        availablePaths: [String],
+        checkedPathKeys: Set<String>
+    ) -> NSView {
+        let key = candidate.discoveryKey
+        let wrapper = NSStackView()
+        wrapper.orientation = .vertical
+        wrapper.alignment = .leading
+        wrapper.spacing = Design.Spacing.tight
+        wrapper.translatesAutoresizingMaskIntoConstraints = false
+
+        let headerRow = NSView()
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let selectedInListCount = availablePaths.filter {
+            checkedPathKeys.contains(ShareConfig.pathKey(for: $0))
+        }.count
+        let headerText: String
+        if availablePaths.count > 1 {
+            headerText = String(localized: "\(candidate.protocolType.sharePathLabel) (\(selectedInListCount) of \(availablePaths.count) selected)")
+        } else {
+            headerText = candidate.protocolType.sharePathLabel
+        }
+        let headerLabel = AppKitUI.makeLabel(
+            headerText,
+            font: Design.Typography.caption,
+            color: .secondaryLabelColor,
+            singleLine: true
+        )
+        headerLabel.setAccessibilityElement(false)
+        headerRow.addSubview(headerLabel)
+
+        var headerConstraints: [NSLayoutConstraint] = [
+            headerLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor, constant: 22),
+            headerLabel.topAnchor.constraint(equalTo: headerRow.topAnchor),
+            headerLabel.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor)
+        ]
+
+        if availablePaths.count > 1 {
+            let selectAllButton = NSButton(
+                title: String(localized: "Select All"),
+                target: self,
+                action: #selector(selectAllPathsClicked(_:))
+            )
+            selectAllButton.controlSize = .mini
+            selectAllButton.bezelStyle = .rounded
+            selectAllButton.identifier = NSUserInterfaceItemIdentifier(key)
+            selectAllButton.isEnabled = selectedInListCount < availablePaths.count
+            selectAllButton.setAccessibilityLabel(String(localized: "Select all paths for \(candidate.displayTitle)"))
+            selectAllButton.translatesAutoresizingMaskIntoConstraints = false
+
+            let clearAllButton = NSButton(
+                title: String(localized: "Clear"),
+                target: self,
+                action: #selector(clearAllPathsClicked(_:))
+            )
+            clearAllButton.controlSize = .mini
+            clearAllButton.bezelStyle = .rounded
+            clearAllButton.identifier = NSUserInterfaceItemIdentifier(key)
+            clearAllButton.isEnabled = selectedInListCount > 0
+            clearAllButton.setAccessibilityLabel(String(localized: "Clear selected paths for \(candidate.displayTitle)"))
+            clearAllButton.translatesAutoresizingMaskIntoConstraints = false
+
+            headerRow.addSubview(selectAllButton)
+            headerRow.addSubview(clearAllButton)
+
+            headerConstraints.append(contentsOf: [
+                headerLabel.trailingAnchor.constraint(lessThanOrEqualTo: selectAllButton.leadingAnchor, constant: -Design.Spacing.standard),
+                selectAllButton.trailingAnchor.constraint(equalTo: clearAllButton.leadingAnchor, constant: -Design.Spacing.snug),
+                selectAllButton.centerYAnchor.constraint(equalTo: headerLabel.centerYAnchor),
+                clearAllButton.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+                clearAllButton.centerYAnchor.constraint(equalTo: headerLabel.centerYAnchor)
+            ])
+        } else {
+            headerConstraints.append(
+                headerLabel.trailingAnchor.constraint(lessThanOrEqualTo: headerRow.trailingAnchor)
+            )
+        }
+
+        NSLayoutConstraint.activate(headerConstraints)
+        wrapper.addArrangedSubview(headerRow)
+        headerRow.widthAnchor.constraint(equalTo: wrapper.widthAnchor).isActive = true
+
+        // Arrange checkboxes two-up for compact paths, or single-row for long paths.
+        var index = 0
+        while index < availablePaths.count {
+            let firstPath = availablePaths[index]
+            let secondPath: String? = (index + 1 < availablePaths.count
+                && firstPath.count <= 24
+                && availablePaths[index + 1].count <= 24)
+                ? availablePaths[index + 1]
+                : nil
+
+            let line = NSStackView()
+            line.orientation = .horizontal
+            line.alignment = .centerY
+            line.spacing = Design.Spacing.card
+            line.translatesAutoresizingMaskIntoConstraints = false
+
+            let firstBox = makePathCheckbox(
+                path: firstPath,
+                discoveryKey: key,
+                displayTitle: candidate.displayTitle,
+                isChecked: checkedPathKeys.contains(ShareConfig.pathKey(for: firstPath))
+            )
+            line.addArrangedSubview(firstBox)
+
+            if let secondPath {
+                let secondBox = makePathCheckbox(
+                    path: secondPath,
+                    discoveryKey: key,
+                    displayTitle: candidate.displayTitle,
+                    isChecked: checkedPathKeys.contains(ShareConfig.pathKey(for: secondPath))
+                )
+                line.addArrangedSubview(secondBox)
+                index += 2
+            } else {
+                index += 1
+            }
+
+            let lineContainer = NSView()
+            lineContainer.translatesAutoresizingMaskIntoConstraints = false
+            lineContainer.addSubview(line)
+            NSLayoutConstraint.activate([
+                line.leadingAnchor.constraint(equalTo: lineContainer.leadingAnchor, constant: 22),
+                line.trailingAnchor.constraint(lessThanOrEqualTo: lineContainer.trailingAnchor),
+                line.topAnchor.constraint(equalTo: lineContainer.topAnchor),
+                line.bottomAnchor.constraint(equalTo: lineContainer.bottomAnchor)
+            ])
+            wrapper.addArrangedSubview(lineContainer)
+            lineContainer.widthAnchor.constraint(equalTo: wrapper.widthAnchor).isActive = true
+        }
+
+        return wrapper
+    }
+
+    private func makePathCheckbox(
+        path: String,
+        discoveryKey: String,
+        displayTitle: String,
+        isChecked: Bool
+    ) -> NSButton {
+        let checkbox = NSButton(
+            checkboxWithTitle: path,
+            target: self,
+            action: #selector(candidatePathCheckboxToggled(_:))
+        )
+        checkbox.controlSize = .small
+        checkbox.font = Design.Typography.secondary
+        checkbox.lineBreakMode = .byTruncatingMiddle
+        checkbox.state = isChecked ? .on : .off
+        checkbox.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        checkbox.setAccessibilityLabel("\(displayTitle) \(path)")
+        checkbox.translatesAutoresizingMaskIntoConstraints = false
+        pathCheckboxTargetsByControlID[ObjectIdentifier(checkbox)] = (discoveryKey: discoveryKey, path: path)
+        return checkbox
     }
 
     private func makeBadgePill(
@@ -1548,13 +1939,6 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
             label.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -Design.Spacing.snug)
         ])
         return pill
-    }
-
-    private func resolvedSharePath(for candidate: DiscoveredServerCandidate) -> String {
-        if let edited = editedSharePathsByKey[candidate.discoveryKey] {
-            return edited
-        }
-        return candidate.defaultSharePath
     }
 
     private func updateFooter() {
@@ -1600,12 +1984,28 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
         }
 
         footerSpinner.stopAnimation(nil)
-        let count = selectedTargets.count
-        addSelectedButton.isEnabled = count > 0
-        if count == 0 {
+        let selectedMountedCount = mergedSnapshot.mountedCandidates.filter {
+            $0.isAdoptable && selectedTargets.contains(.mounted(id: $0.id))
+        }.count
+        let selectedServers = (mergedSnapshot.liveCandidates + mergedSnapshot.cachedCandidates).filter {
+            $0.isSelectable && selectedTargets.contains(.server(discoveryKey: $0.discoveryKey))
+        }
+        let itemCount = selectedMountedCount + selectedServers.count
+        let totalDestinationCount = selectedMountedCount + selectedServers.reduce(0) { sum, candidate in
+            sum + max(1, resolvedSharePaths(for: candidate).count)
+        }
+
+        addSelectedButton.isEnabled = itemCount > 0
+        if itemCount == 0 {
             footerStatusLabel.stringValue = String(localized: "Select mounted volumes or servers to add.")
+        } else if totalDestinationCount > itemCount {
+            if itemCount == 1 && selectedServers.count == 1 {
+                footerStatusLabel.stringValue = String(localized: "1 server selected (\(totalDestinationCount) paths)")
+            } else {
+                footerStatusLabel.stringValue = String(localized: "\(itemCount) items selected (\(totalDestinationCount) paths)")
+            }
         } else {
-            footerStatusLabel.stringValue = String(localized: "\(count) items selected")
+            footerStatusLabel.stringValue = String(localized: "\(itemCount) items selected")
         }
     }
 
@@ -1628,30 +2028,60 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
 
     @objc private func serverSelectionToggled(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue else { return }
-        let target = SelectionTarget.server(discoveryKey: key)
-        if sender.state == .on {
-            selectedTargets.insert(target)
+        if let candidate = candidate(forDiscoveryKey: key) {
+            setServerSelection(sender.state == .on, for: candidate)
         } else {
-            selectedTargets.remove(target)
+            let target = SelectionTarget.server(discoveryKey: key)
+            if sender.state == .on {
+                selectedTargets.insert(target)
+            } else {
+                selectedTargets.remove(target)
+            }
+            updateFooter()
         }
-        updateFooter()
     }
 
-    @objc private func candidatePathPicked(_ sender: NSPopUpButton) {
-        guard let key = sender.identifier?.rawValue,
-              let title = sender.selectedItem?.title else {
+    @objc private func candidatePathCheckboxToggled(_ sender: NSButton) {
+        guard let info = pathCheckboxTargetsByControlID[ObjectIdentifier(sender)],
+              let candidate = candidate(forDiscoveryKey: info.discoveryKey) else {
             return
         }
-        editedSharePathsByKey[key] = title
-        serverRowControlsByKey[key]?.pathField.stringValue = title
+        setCandidatePathSelected(info.path, selected: sender.state == .on, for: candidate)
+    }
+
+    @objc private func selectAllPathsClicked(_ sender: NSButton) {
+        guard let key = sender.identifier?.rawValue,
+              let candidate = candidate(forDiscoveryKey: key) else {
+            return
+        }
+        let available = allKnownAvailablePaths(for: candidate)
+        customizedPathSelectionKeys.insert(key)
+        selectedPathsByKey[key] = available
         selectedTargets.insert(.server(discoveryKey: key))
         rebuildSections()
-        updateFooter()
+    }
+
+    @objc private func clearAllPathsClicked(_ sender: NSButton) {
+        guard let key = sender.identifier?.rawValue else { return }
+        customizedPathSelectionKeys.insert(key)
+        selectedPathsByKey[key] = []
+        if Self.parseSharePathInputList(manualDraftPathByKey[key] ?? "").isEmpty {
+            selectedTargets.remove(.server(discoveryKey: key))
+        }
+        rebuildSections()
+    }
+
+    @objc private func addManualPathClicked(_ sender: NSButton) {
+        guard let key = sender.identifier?.rawValue,
+              let candidate = candidate(forDiscoveryKey: key) else {
+            return
+        }
+        commitManualDraftPaths(for: candidate)
     }
 
     @objc private func probeServerClicked(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue,
-              let candidate = (mergedSnapshot.liveCandidates + mergedSnapshot.cachedCandidates).first(where: { $0.discoveryKey == key }) else {
+              let candidate = candidate(forDiscoveryKey: key) else {
             return
         }
         startProbe(for: candidate)
@@ -1699,7 +2129,11 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
               let key = field.identifier?.rawValue else {
             return
         }
-        editedSharePathsByKey[key] = field.stringValue
+        manualDraftPathByKey[key] = field.stringValue
+        if let controls = serverRowControlsByKey[key] {
+            controls.addPathButton.isEnabled = !field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        updateFooter()
     }
 
     private func startProbe(for candidate: DiscoveredServerCandidate) {
@@ -1709,8 +2143,11 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
         probeFeedbackByKey.removeValue(forKey: key)
         rebuildSections()
 
-        let currentPath = resolvedSharePath(for: candidate)
+        let draftPaths = Self.parseSharePathInputList(manualDraftPathByKey[key] ?? "")
+        let currentSelectedPaths = resolvedSharePaths(for: candidate)
+        let pathsToProbe = draftPaths.isEmpty ? currentSelectedPaths : draftPaths
         let hostKey = DiscoveryKey.canonicalHostKey(candidate.host)
+
         probeTasksByKey[key] = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
@@ -1750,37 +2187,56 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
                 case let .paths(paths):
                     let existingExtra = self.extraHintPathsByKey[key] ?? []
                     self.extraHintPathsByKey[key] = DiscoveryKey.normalizePathHints(existingExtra + paths)
-                    if let firstPath = paths.first {
-                        self.editedSharePathsByKey[key] = firstPath
-                    }
-                    self.selectedTargets.insert(.server(discoveryKey: key))
-                    let listed = paths.joined(separator: ", ")
-                    self.probeFeedbackByKey[key] = RowProbeFeedback(
-                        isSuccess: true,
-                        message: String(localized: "Found: \(listed)")
-                    )
                     self.cachedEntries = await self.viewModel.loadDiscoveryCacheEntries()
+                    guard !Task.isCancelled else { return }
+
+                    let configuredKeys = self.configuredDestinationKeys()
+                    let availableReturned = paths.filter {
+                        !self.isPathConfigured($0, on: candidate, configuredKeys: configuredKeys)
+                    }
+                    let priorChecked = self.selectedTargets.contains(.server(discoveryKey: key))
+                        ? self.checkedChecklistPaths(for: candidate)
+                        : []
+                    let mergedSelected = DiscoveryKey.normalizePathHints(priorChecked + availableReturned)
+
+                    self.customizedPathSelectionKeys.insert(key)
+                    self.selectedPathsByKey[key] = mergedSelected
+                    if !mergedSelected.isEmpty {
+                        self.selectedTargets.insert(.server(discoveryKey: key))
+                    }
+
+                    let alreadyConfiguredCount = paths.count - availableReturned.count
+                    let listed = paths.joined(separator: ", ")
+                    let feedbackMessage: String
+                    if alreadyConfiguredCount > 0 && !availableReturned.isEmpty {
+                        feedbackMessage = String(localized: "Found: \(listed) (new paths selected; already configured paths excluded)")
+                    } else if alreadyConfiguredCount > 0 {
+                        feedbackMessage = String(localized: "Found: \(listed) (already configured in ShareKeeper)")
+                    } else {
+                        feedbackMessage = String(localized: "Found: \(listed)")
+                    }
+                    self.probeFeedbackByKey[key] = RowProbeFeedback(isSuccess: true, message: feedbackMessage)
                     self.rebuildMergedSnapshot()
                     self.rebuildSections()
 
                 case .cancelled:
                     self.probeFeedbackByKey[key] = RowProbeFeedback(
                         isSuccess: false,
-                        message: String(localized: "Share picker canceled — you can enter the share name manually.")
+                        message: String(localized: "Share picker canceled — you can enter share names manually.")
                     )
                     self.rebuildSections()
 
                 case let .failure(_, message):
                     self.probeFeedbackByKey[key] = RowProbeFeedback(
                         isSuccess: false,
-                        message: "\(message) " + String(localized: "You can still enter the share name manually.")
+                        message: "\(message) " + String(localized: "You can still enter share names manually.")
                     )
                     self.rebuildSections()
                 }
             } else {
                 let cred = self.hostCredentialsByHostKey[hostKey]
                 var draft = candidate.makeDraftConfig(
-                    sharePath: currentPath,
+                    sharePaths: pathsToProbe,
                     username: cred.map { $0.isGuestOrAnonymous ? "" : $0.username } ?? "",
                     isGuestOrAnonymous: cred?.isGuestOrAnonymous ?? candidate.protocolType.defaultGuestMode
                 )
@@ -1799,7 +2255,7 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
                        allowsGuest: true
                    ) {
                     draft = candidate.makeDraftConfig(
-                        sharePath: currentPath,
+                        sharePaths: pathsToProbe,
                         username: prompted.isGuestOrAnonymous ? "" : prompted.username,
                         isGuestOrAnonymous: prompted.isGuestOrAnonymous
                     )
@@ -1811,18 +2267,32 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
                 }
 
                 if result.success {
-                    let cleanPath = ShareProtocol.normalizeSharePathInput(currentPath)
-                    if !cleanPath.isEmpty {
+                    let cleanPaths = DiscoveryKey.normalizePathHints(pathsToProbe)
+                    if !cleanPaths.isEmpty {
                         let existingExtra = self.extraHintPathsByKey[key] ?? []
-                        self.extraHintPathsByKey[key] = DiscoveryKey.normalizePathHints(existingExtra + [cleanPath])
-                        _ = await self.viewModel.recordDiscoveredPathHints([cleanPath], for: candidate.asDiscoveredServer)
+                        self.extraHintPathsByKey[key] = DiscoveryKey.normalizePathHints(existingExtra + cleanPaths)
+                        _ = await self.viewModel.recordDiscoveredPathHints(cleanPaths, for: candidate.asDiscoveredServer)
+                        guard !Task.isCancelled else { return }
+
+                        let configuredKeys = self.configuredDestinationKeys()
+                        let availableClean = cleanPaths.filter {
+                            !self.isPathConfigured($0, on: candidate, configuredKeys: configuredKeys)
+                        }
+                        let priorChecked = self.selectedTargets.contains(.server(discoveryKey: key))
+                            ? self.checkedChecklistPaths(for: candidate)
+                            : []
+                        self.customizedPathSelectionKeys.insert(key)
+                        self.selectedPathsByKey[key] = DiscoveryKey.normalizePathHints(priorChecked + availableClean)
+                        if !draftPaths.isEmpty {
+                            self.manualDraftPathByKey[key] = ""
+                        }
                     }
                     self.selectedTargets.insert(.server(discoveryKey: key))
                     self.probeFeedbackByKey[key] = RowProbeFeedback(isSuccess: true, message: result.message)
                 } else {
                     self.probeFeedbackByKey[key] = RowProbeFeedback(
                         isSuccess: false,
-                        message: "\(result.message) " + String(localized: "You can edit the path manually.")
+                        message: "\(result.message) " + String(localized: "You can edit the paths manually.")
                     )
                 }
                 self.rebuildMergedSnapshot()
@@ -1980,7 +2450,7 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
 
         for candidate in selectedServers {
             guard !Task.isCancelled else { return nil }
-            let sharePath = ShareProtocol.normalizeSharePathInput(resolvedSharePath(for: candidate))
+            let sharePaths = resolvedSharePaths(for: candidate)
             let hostKey = DiscoveryKey.canonicalHostKey(candidate.host)
             var cred = hostCredentialsByHostKey[hostKey]
             var username = cred.map { $0.isGuestOrAnonymous ? "" : $0.username } ?? ""
@@ -1988,7 +2458,7 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
             var password = cred.map { $0.isGuestOrAnonymous ? "" : $0.password } ?? ""
 
             var draft = candidate.makeDraftConfig(
-                sharePath: sharePath,
+                sharePaths: sharePaths,
                 username: username,
                 isGuestOrAnonymous: isGuest
             )
@@ -2012,7 +2482,7 @@ final class ConfigurationAssistantViewController: NSViewController, NSTextFieldD
                 isGuest = prompted.isGuestOrAnonymous
                 password = prompted.isGuestOrAnonymous ? "" : prompted.password
                 draft = candidate.makeDraftConfig(
-                    sharePath: sharePath,
+                    sharePaths: sharePaths,
                     username: username,
                     isGuestOrAnonymous: isGuest
                 )

@@ -210,6 +210,18 @@ struct DiscoveryMergeTests {
 
         let rootDraft = merged.liveCandidates[0].makeDraftConfig(sharePath: "")
         #expect(rootDraft.displayName == "Synology NAS")
+
+        let twoPathDraft = merged.liveCandidates[0].makeDraftConfig(sharePaths: ["/Media/", "Backups"])
+        #expect(twoPathDraft.displayName == "Synology NAS (Media, Backups)")
+        #expect(twoPathDraft.sharePaths == ["Media", "Backups"])
+        #expect(merged.liveCandidates[0].destinationSummary(sharePaths: ["Media", "Backups"]) == "nas.local (Media, Backups)")
+
+        let fourPathName = DiscoveryMerge.suggestedDisplayName(
+            instanceName: "Synology NAS",
+            host: "nas.local",
+            sharePaths: ["Media", "Backups", "Public", "Archive"]
+        )
+        #expect(fourPathName == "Synology NAS (Media, Backups +2)")
     }
 
     @Test func testServiceDiscoveringEmitsScriptedEventsAndTracksLifecycle() async {

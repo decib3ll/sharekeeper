@@ -100,12 +100,23 @@ nonisolated struct DiscoveredServerCandidate: Identifiable, Equatable, Hashable,
     }
 
     func destinationSummary(sharePath: String? = nil) -> String {
+        if let sharePath {
+            let clean = ShareProtocol.normalizeSharePathInput(sharePath)
+            return destinationSummary(sharePaths: clean.isEmpty ? [] : [clean])
+        }
+        return destinationSummary(sharePaths: defaultSharePath.isEmpty ? [] : [defaultSharePath])
+    }
+
+    func destinationSummary(sharePaths: [String]) -> String {
         let hostPart = portOverride.map { "\(host):\($0)" } ?? host
-        let chosenPath = ShareProtocol.normalizeSharePathInput(sharePath ?? defaultSharePath)
-        if chosenPath.isEmpty {
+        let cleanPaths = DiscoveryKey.normalizePathHints(sharePaths)
+        if cleanPaths.isEmpty {
             return hostPart
         }
-        return "\(hostPart)/\(chosenPath)"
+        if cleanPaths.count == 1 {
+            return "\(hostPart)/\(cleanPaths[0])"
+        }
+        return "\(hostPart) (\(cleanPaths.joined(separator: ", ")))"
     }
 
     func makeDraftConfig(
@@ -114,13 +125,28 @@ nonisolated struct DiscoveredServerCandidate: Identifiable, Equatable, Hashable,
         username: String = "",
         isGuestOrAnonymous: Bool = false
     ) -> ShareConfig {
-        let normalizedPath = ShareProtocol.normalizeSharePathInput(sharePath)
+        let clean = ShareProtocol.normalizeSharePathInput(sharePath)
+        return makeDraftConfig(
+            sharePaths: clean.isEmpty ? [] : [clean],
+            displayNameOverride: displayNameOverride,
+            username: username,
+            isGuestOrAnonymous: isGuestOrAnonymous
+        )
+    }
+
+    func makeDraftConfig(
+        sharePaths: [String],
+        displayNameOverride: String? = nil,
+        username: String = "",
+        isGuestOrAnonymous: Bool = false
+    ) -> ShareConfig {
+        let normalizedPaths = DiscoveryKey.normalizePathHints(sharePaths)
         let trimmedOverride = displayNameOverride?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let resolvedName = trimmedOverride.isEmpty
             ? DiscoveryMerge.suggestedDisplayName(
                 instanceName: instanceName,
                 host: host,
-                sharePath: normalizedPath
+                sharePaths: normalizedPaths
             )
             : trimmedOverride
         return ShareConfig(
@@ -128,7 +154,7 @@ nonisolated struct DiscoveredServerCandidate: Identifiable, Equatable, Hashable,
             protocolType: protocolType,
             host: host,
             portOverride: portOverride,
-            sharePath: normalizedPath,
+            sharePaths: normalizedPaths,
             username: username.trimmingCharacters(in: .whitespacesAndNewlines),
             isGuestOrAnonymous: isGuestOrAnonymous
         )
@@ -265,13 +291,33 @@ nonisolated enum DiscoveryMerge {
         host: String,
         sharePath: String
     ) -> String {
+        let clean = ShareProtocol.normalizeSharePathInput(sharePath)
+        return suggestedDisplayName(
+            instanceName: instanceName,
+            host: host,
+            sharePaths: clean.isEmpty ? [] : [clean]
+        )
+    }
+
+    static func suggestedDisplayName(
+        instanceName: String,
+        host: String,
+        sharePaths: [String]
+    ) -> String {
         let trimmedInstance = instanceName.trimmingCharacters(in: .whitespacesAndNewlines)
         let serverLabel = trimmedInstance.isEmpty ? DiscoveryKey.normalizeHost(host) : trimmedInstance
-        let cleanPath = ShareProtocol.normalizeSharePathInput(sharePath)
-        guard !cleanPath.isEmpty else {
+        let cleanPaths = DiscoveryKey.normalizePathHints(sharePaths)
+        guard !cleanPaths.isEmpty else {
             return serverLabel
         }
-        return "\(serverLabel) · \(cleanPath)"
+        if cleanPaths.count == 1 {
+            return "\(serverLabel) · \(cleanPaths[0])"
+        }
+        if cleanPaths.count <= 3 {
+            return "\(serverLabel) (\(cleanPaths.joined(separator: ", ")))"
+        }
+        let head = cleanPaths.prefix(2).joined(separator: ", ")
+        return "\(serverLabel) (\(head) +\(cleanPaths.count - 2))"
     }
 
     static func lastSeenBadge(

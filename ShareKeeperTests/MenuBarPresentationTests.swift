@@ -77,7 +77,7 @@ struct MenuBarPresentationTests {
 
         #expect(viewModel.menuBarIconState == .attention(needsAttention: 1, mounted: 1, total: 2))
         #expect(viewModel.menuBarSymbolName == "externaldrive.badge.exclamationmark")
-        #expect(viewModel.menuBarAccessibilityLabel.contains("1 need attention"))
+        #expect(viewModel.menuBarAccessibilityLabel.contains("1 needs attention"))
         await viewModel.stop()
     }
 

@@ -340,11 +340,7 @@ final class ConfigurationExportViewController: NSViewController, NSTextFieldDele
         alert.messageText = String(localized: "Export Encrypted Credentials?")
 
         var lines: [String] = []
-        if summary.savedCredentialCount == 1 {
-            lines.append(String(localized: "1 share has a saved password in your Keychain that will be included in this export."))
-        } else {
-            lines.append(String(localized: "\(summary.savedCredentialCount) shares have saved passwords in your Keychain that will be included in this export."))
-        }
+        lines.append(String(localized: "\(summary.savedCredentialCount) shares have saved passwords in your Keychain that will be included in this export."))
         if summary.missingCredentialCount > 0 {
             lines.append(String(localized: "\(summary.missingCredentialCount) non-guest shares do not have a saved password and will be skipped."))
         }
