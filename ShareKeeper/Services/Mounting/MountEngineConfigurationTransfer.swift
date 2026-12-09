@@ -96,7 +96,7 @@ extension MountEngine {
                 appendLog(
                     shareName: String(localized: "Configuration"),
                     level: .warning,
-                    message: String(localized: "Skipped \(output.skippedCredentialCount) share(s) with no saved Keychain password.")
+                    message: String(localized: "Skipped \(output.skippedCredentialCount) shares with no saved Keychain password.")
                 )
             }
             publishSnapshot()

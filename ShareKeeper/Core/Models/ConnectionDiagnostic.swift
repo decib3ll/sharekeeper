@@ -553,7 +553,7 @@ nonisolated enum DiagnosticClassifier {
         underlying: ConnectionDiagnostic,
         now: Date = Date()
     ) -> ConnectionDiagnostic {
-        let summary = String(localized: "Stopped retrying after \(attemptCount) attempt(s): \(underlying.summary)")
+        let summary = String(localized: "Stopped retrying after \(attemptCount) attempts: \(underlying.summary)")
         return ConnectionDiagnostic(
             shareID: share.id,
             timestamp: now,

@@ -101,16 +101,16 @@ nonisolated struct AppBuildMetadata: Equatable, Sendable {
     var provenanceText: String? {
         switch channel {
         case .stable:
-            return isTaggedRelease ? ref : shortCommitHash.map { "commit \($0)" }
+            return isTaggedRelease ? ref : shortCommitHash.map { String(localized: "commit \($0)") }
         case .beta:
-            var parts = [ref.map { "source \($0)" }]
+            var parts = [ref.map { String(localized: "source \($0)") }]
             if let shortCommitHash {
-                parts.append("commit \(shortCommitHash)")
+                parts.append(String(localized: "commit \(shortCommitHash)"))
             }
             let value = parts.compactMap { $0 }.joined(separator: " · ")
             return value.isEmpty ? nil : value
         case .development:
-            return shortCommitHash.map { "commit \($0)" }
+            return shortCommitHash.map { String(localized: "commit \($0)") }
         }
     }
 
@@ -120,7 +120,7 @@ nonisolated struct AppBuildMetadata: Equatable, Sendable {
             lines.append(provenanceText)
         }
         if let buildDate {
-            lines.append("Built \(buildDate)")
+            lines.append(String(localized: "Built \(buildDate)"))
         }
         return lines.joined(separator: " · ")
     }

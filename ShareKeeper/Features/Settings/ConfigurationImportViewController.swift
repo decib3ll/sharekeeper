@@ -212,7 +212,7 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
             formatter.timeStyle = .short
             parts.append(formatter.string(from: exportedAt))
         }
-        parts.append(String(localized: "\(preview.items.count) share(s)"))
+        parts.append(String(localized: "\(preview.items.count) shares"))
         if preview.hasCredentialEnvelope {
             if preview.decryptedCredentialsSucceeded {
                 parts.append(String(localized: "Encrypted credentials decrypted"))
@@ -253,8 +253,8 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
             NSLayoutConstraint.activate([
                 icon.leadingAnchor.constraint(equalTo: row.leadingAnchor),
                 icon.centerYAnchor.constraint(equalTo: title.centerYAnchor),
-                icon.widthAnchor.constraint(equalToConstant: 14),
-                icon.heightAnchor.constraint(equalToConstant: 14),
+                icon.widthAnchor.constraint(equalToConstant: Design.Icon.frameRow),
+                icon.heightAnchor.constraint(equalToConstant: Design.Icon.frameRow),
 
                 title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
                 title.topAnchor.constraint(equalTo: row.topAnchor),
@@ -423,7 +423,7 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
                     field.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 22),
                     field.topAnchor.constraint(equalTo: container.topAnchor),
                     field.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-                    field.widthAnchor.constraint(equalToConstant: 210),
+                    field.widthAnchor.constraint(equalToConstant: Design.FieldWidth.minimumText),
 
                     allowCheck.leadingAnchor.constraint(equalTo: field.trailingAnchor, constant: 12),
                     allowCheck.centerYAnchor.constraint(equalTo: field.centerYAnchor),
@@ -565,13 +565,13 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
             guard let refs = checklistRefs[checklistItem.id] else { continue }
             switch checklistItem.status {
             case .passed:
-                refs.iconView.image = AppKitUI.makeSymbolImage(named: "checkmark.circle.fill", pointSize: 13)
+                refs.iconView.image = AppKitUI.makeSymbolImage(named: "checkmark.circle.fill", pointSize: Design.Icon.row)
                 refs.iconView.contentTintColor = .statusSuccess
             case .warning:
-                refs.iconView.image = AppKitUI.makeSymbolImage(named: "exclamationmark.triangle.fill", pointSize: 13)
+                refs.iconView.image = AppKitUI.makeSymbolImage(named: "exclamationmark.triangle.fill", pointSize: Design.Icon.row)
                 refs.iconView.contentTintColor = .statusWarning
             case .failed:
-                refs.iconView.image = AppKitUI.makeSymbolImage(named: "xmark.octagon.fill", pointSize: 13)
+                refs.iconView.image = AppKitUI.makeSymbolImage(named: "xmark.octagon.fill", pointSize: Design.Icon.row)
                 refs.iconView.contentTintColor = .statusError
             }
             refs.detailLabel.stringValue = checklistItem.detail ?? ""
@@ -751,7 +751,7 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
             alert.messageText = String(localized: "Replace All Existing Shares?")
             if removedCount > 0 {
                 alert.informativeText = String(
-                    localized: "\(removedCount) existing share(s) not matched by this import will be unmounted, removed from ShareKeeper, and have their saved Keychain passwords deleted."
+                    localized: "\(removedCount) existing shares not matched by this import will be unmounted, removed from ShareKeeper, and have their saved Keychain passwords deleted."
                 )
             } else {
                 alert.informativeText = String(

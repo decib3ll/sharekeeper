@@ -68,20 +68,20 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private var lastDestinationKey: String
 
     // Controls
-    private var adoptionSection: SettingsSectionView?
-    private let adoptionIcon = NSImageView()
-    private let adoptionTitleLabel = AppKitUI.makeLabel("", font: Design.Typography.sectionHeader, singleLine: true)
-    private let adoptionDetailLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
+    var adoptionSection: SettingsSectionView?
+    let adoptionIcon = NSImageView()
+    let adoptionTitleLabel = AppKitUI.makeLabel("", font: Design.Typography.sectionHeader, singleLine: true)
+    let adoptionDetailLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
 
-    private var diagnosticsSection: SettingsSectionView?
-    private let diagnosticsIcon = NSImageView()
-    private let diagnosticsStageLabel = AppKitUI.makeLabel("", font: Design.Typography.sectionHeader)
-    private let diagnosticsSummaryLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .labelColor)
-    private let diagnosticsNextStepLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
-    private var diagnosticsTimestampsRow: NSView?
-    private let diagnosticsTimestampsLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
-    private let diagnosticsRetryButton = NSButton(title: String(localized: "Retry Now"), target: nil, action: nil)
-    private let diagnosticsCopyReportButton = NSButton(title: String(localized: "Copy Diagnostic Report"), target: nil, action: nil)
+    var diagnosticsSection: SettingsSectionView?
+    let diagnosticsIcon = NSImageView()
+    let diagnosticsStageLabel = AppKitUI.makeLabel("", font: Design.Typography.sectionHeader)
+    let diagnosticsSummaryLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .labelColor)
+    let diagnosticsNextStepLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
+    var diagnosticsTimestampsRow: NSView?
+    let diagnosticsTimestampsLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
+    let diagnosticsRetryButton = NSButton(title: String(localized: "Retry Now"), target: nil, action: nil)
+    let diagnosticsCopyReportButton = NSButton(title: String(localized: "Copy Diagnostic Report"), target: nil, action: nil)
 
     private struct PathRowEntry {
         let container: NSStackView
@@ -89,85 +89,85 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         let removeButton: NSButton
     }
 
-    private var connectionSection: SettingsSectionView?
-    private var credentialsSection: SettingsSectionView?
-    private let displayNameField = NSTextField()
-    private let protocolPopUp = NSPopUpButton()
-    private var readOnlyNoteRow: NSView?
-    private let readOnlyNoteLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
-    private let hostField = NSTextField()
-    private let portField = NSTextField()
-    private let portResetButton = NSButton(title: String(localized: "Reset"), target: nil, action: nil)
-    private var portValidationRow: NSView?
-    private let portValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
-    private let sharePathTitleLabel = AppKitUI.makeLabel("", singleLine: true)
-    private let sharePathsStack = NSStackView()
+    var connectionSection: SettingsSectionView?
+    var credentialsSection: SettingsSectionView?
+    let displayNameField = NSTextField()
+    let protocolPopUp = NSPopUpButton()
+    var readOnlyNoteRow: NSView?
+    let readOnlyNoteLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
+    let hostField = NSTextField()
+    let portField = NSTextField()
+    let portResetButton = NSButton(title: String(localized: "Reset"), target: nil, action: nil)
+    var portValidationRow: NSView?
+    let portValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
+    let sharePathTitleLabel = AppKitUI.makeLabel("", singleLine: true)
+    let sharePathsStack = NSStackView()
     private var pathRowEntries: [PathRowEntry] = []
-    private let addPathButton = NSButton(title: String(localized: "Add Path"), target: nil, action: nil)
-    private var pathValidationRow: NSView?
-    private let pathValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
-    private var smbRootNoteRow: NSView?
-    private var mountURLRow: NSView?
-    private let mountURLTitleLabel = AppKitUI.makeLabel(String(localized: "Mount URL"), singleLine: true)
-    private let mountURLLabel = AppKitUI.makeLabel(
+    let addPathButton = NSButton(title: String(localized: "Add Path"), target: nil, action: nil)
+    var pathValidationRow: NSView?
+    let pathValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
+    var smbRootNoteRow: NSView?
+    var mountURLRow: NSView?
+    let mountURLTitleLabel = AppKitUI.makeLabel(String(localized: "Mount URL"), singleLine: true)
+    let mountURLLabel = AppKitUI.makeLabel(
         "",
         font: .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular),
         color: .secondaryLabelColor
     )
 
-    private let guestSwitch = NSSwitch()
-    private var appleIDNoteRow: NSView?
-    private let appleIDNoteLabel = AppKitUI.makeLabel(
+    let guestSwitch = NSSwitch()
+    var appleIDNoteRow: NSView?
+    let appleIDNoteLabel = AppKitUI.makeLabel(
         String(localized: "Mounted with Apple ID authentication. Enter a Registered User username and password for automatic reconnect, or enable Guest / Anonymous Access."),
         font: Design.Typography.secondary,
         color: .secondaryLabelColor
     )
-    private var usernameRow: NSView?
-    private let usernameField = NSTextField()
-    private var passwordRow: NSView?
-    private let passwordField = NSSecureTextField()
-    private var passwordStatusRow: NSView?
-    private let passwordSpinner = NSProgressIndicator()
-    private let passwordStatusLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
+    var usernameRow: NSView?
+    let usernameField = NSTextField()
+    var passwordRow: NSView?
+    let passwordField = NSSecureTextField()
+    var passwordStatusRow: NSView?
+    let passwordSpinner = NSProgressIndicator()
+    let passwordStatusLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
 
-    private let wifiSSIDField = NSTextField()
-    private let useCurrentSSIDButton = NSButton(title: String(localized: "Use Current"), target: nil, action: nil)
-    private let ssidSpinner = NSProgressIndicator()
-    private let ssidNoteLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
-    private let locationSettingsButton = NSButton(title: String(localized: "Location Settings"), target: nil, action: nil)
+    let wifiSSIDField = NSTextField()
+    let useCurrentSSIDButton = NSButton(title: String(localized: "Use Current"), target: nil, action: nil)
+    let ssidSpinner = NSProgressIndicator()
+    let ssidNoteLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
+    let locationSettingsButton = NSButton(title: String(localized: "Location Settings"), target: nil, action: nil)
 
-    private var reconnectSection: SettingsSectionView?
-    private var reconnectStatusRow: NSView?
-    private let reconnectStatusIcon = NSImageView()
-    private let reconnectStatusSpinner = NSProgressIndicator()
-    private let reconnectStatusLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary)
-    private let retryNowButton = NSButton(title: String(localized: "Retry Now"), target: nil, action: nil)
-    private let pauseAutoReconnectSwitch = NSSwitch()
-    private let retryModePopUp = NSPopUpButton()
-    private var initialDelayRow: NSView?
-    private let initialDelayField = NSTextField()
-    private let initialDelayStepper = NSStepper()
-    private var maxDelayRow: NSView?
-    private let maxDelayField = NSTextField()
-    private let maxDelayStepper = NSStepper()
-    private var fixedIntervalRow: NSView?
-    private let fixedIntervalField = NSTextField()
-    private let fixedIntervalStepper = NSStepper()
-    private var retryDelayValidationRow: NSView?
-    private let retryDelayValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
-    private let limitRetriesSwitch = NSSwitch()
-    private var maxAttemptsRow: NSView?
-    private let maxAttemptsField = NSTextField()
-    private let maxAttemptsStepper = NSStepper()
-    private var maxAttemptsValidationRow: NSView?
-    private let maxAttemptsValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
-    private let retrySummaryLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
+    var reconnectSection: SettingsSectionView?
+    var reconnectStatusRow: NSView?
+    let reconnectStatusIcon = NSImageView()
+    let reconnectStatusSpinner = NSProgressIndicator()
+    let reconnectStatusLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary)
+    let retryNowButton = NSButton(title: String(localized: "Retry Now"), target: nil, action: nil)
+    let pauseAutoReconnectSwitch = NSSwitch()
+    let retryModePopUp = NSPopUpButton()
+    var initialDelayRow: NSView?
+    let initialDelayField = NSTextField()
+    let initialDelayStepper = NSStepper()
+    var maxDelayRow: NSView?
+    let maxDelayField = NSTextField()
+    let maxDelayStepper = NSStepper()
+    var fixedIntervalRow: NSView?
+    let fixedIntervalField = NSTextField()
+    let fixedIntervalStepper = NSStepper()
+    var retryDelayValidationRow: NSView?
+    let retryDelayValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
+    let limitRetriesSwitch = NSSwitch()
+    var maxAttemptsRow: NSView?
+    let maxAttemptsField = NSTextField()
+    let maxAttemptsStepper = NSStepper()
+    var maxAttemptsValidationRow: NSView?
+    let maxAttemptsValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
+    let retrySummaryLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
 
-    private let bannerDivider = AppKitUI.makeSeparator()
-    private let bannerContainer = NSView()
-    private let bannerIcon = NSImageView()
-    private let bannerLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary)
-    private let bannerReloadButton = NSButton(title: String(localized: "Reload Saved Settings"), target: nil, action: nil)
+    let bannerDivider = AppKitUI.makeSeparator()
+    let bannerContainer = NSView()
+    let bannerIcon = NSImageView()
+    let bannerLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary)
+    let bannerReloadButton = NSButton(title: String(localized: "Reload Saved Settings"), target: nil, action: nil)
 
     /// Banner tones for the editor's single result strip.
     private enum BannerTone {
@@ -181,9 +181,9 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private var externalChangeNotice: String?
     private var savedShareStillExists = true
 
-    private let testButton = NSButton(title: String(localized: "Test Connection"), target: nil, action: nil)
-    private let secondaryButton = NSButton(title: "", target: nil, action: nil)
-    private let saveButton = NSButton(title: "", target: nil, action: nil)
+    let testButton = NSButton(title: String(localized: "Test Connection"), target: nil, action: nil)
+    let secondaryButton = NSButton(title: "", target: nil, action: nil)
+    let saveButton = NSButton(title: "", target: nil, action: nil)
 
     init(
         viewModel: AppViewModel,
@@ -335,587 +335,6 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         countdownTask = nil
     }
 
-    // MARK: - Section Builders
-
-    private func makeAdoptionSection() -> SettingsSectionView {
-        let section = SettingsSectionView()
-        adoptionSection = section
-
-        adoptionIcon.translatesAutoresizingMaskIntoConstraints = false
-        adoptionIcon.setContentHuggingPriority(.required, for: .horizontal)
-
-        let textStack = NSStackView(views: [adoptionTitleLabel, adoptionDetailLabel])
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 3
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let row = NSView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.addSubview(adoptionIcon)
-        row.addSubview(textStack)
-        NSLayoutConstraint.activate([
-            adoptionIcon.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            adoptionIcon.topAnchor.constraint(equalTo: row.topAnchor, constant: 2),
-
-            textStack.leadingAnchor.constraint(equalTo: adoptionIcon.trailingAnchor, constant: 10),
-            textStack.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            textStack.topAnchor.constraint(equalTo: row.topAnchor),
-            textStack.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-            adoptionDetailLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor)
-        ])
-
-        section.addRow(row)
-        return section
-    }
-
-    private func makeDiagnosticsSection() -> SettingsSectionView {
-        let section = SettingsSectionView(title: String(localized: "Connection Diagnostics"))
-        diagnosticsSection = section
-
-        diagnosticsIcon.translatesAutoresizingMaskIntoConstraints = false
-        diagnosticsIcon.setContentHuggingPriority(.required, for: .horizontal)
-
-        let textStack = NSStackView(views: [diagnosticsStageLabel, diagnosticsSummaryLabel, diagnosticsNextStepLabel])
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 4
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-
-        let headerRow = NSView()
-        headerRow.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(diagnosticsIcon)
-        headerRow.addSubview(textStack)
-        NSLayoutConstraint.activate([
-            diagnosticsIcon.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
-            diagnosticsIcon.topAnchor.constraint(equalTo: headerRow.topAnchor, constant: 2),
-            diagnosticsIcon.widthAnchor.constraint(equalToConstant: 16),
-            diagnosticsIcon.heightAnchor.constraint(equalToConstant: 16),
-
-            textStack.leadingAnchor.constraint(equalTo: diagnosticsIcon.trailingAnchor, constant: 10),
-            textStack.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            textStack.topAnchor.constraint(equalTo: headerRow.topAnchor),
-            textStack.bottomAnchor.constraint(equalTo: headerRow.bottomAnchor),
-            diagnosticsStageLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
-            diagnosticsSummaryLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
-            diagnosticsNextStepLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor)
-        ])
-        section.addRow(headerRow)
-
-        diagnosticsTimestampsRow = section.addRow(diagnosticsTimestampsLabel)
-
-        diagnosticsRetryButton.bezelStyle = .rounded
-        diagnosticsRetryButton.controlSize = .small
-        diagnosticsRetryButton.target = self
-        diagnosticsRetryButton.action = #selector(retryNowClicked)
-        diagnosticsRetryButton.translatesAutoresizingMaskIntoConstraints = false
-
-        diagnosticsCopyReportButton.bezelStyle = .rounded
-        diagnosticsCopyReportButton.controlSize = .small
-        diagnosticsCopyReportButton.target = self
-        diagnosticsCopyReportButton.action = #selector(copyDiagnosticReportClicked)
-        diagnosticsCopyReportButton.translatesAutoresizingMaskIntoConstraints = false
-
-        let spacer = NSView()
-        spacer.translatesAutoresizingMaskIntoConstraints = false
-
-        let actionsStack = NSStackView(views: [diagnosticsRetryButton, diagnosticsCopyReportButton, spacer])
-        actionsStack.orientation = .horizontal
-        actionsStack.alignment = .centerY
-        actionsStack.spacing = 8
-        actionsStack.translatesAutoresizingMaskIntoConstraints = false
-        section.addRow(actionsStack)
-
-        return section
-    }
-
-    private func makeConnectionSection() -> SettingsSectionView {
-        let section = SettingsSectionView(title: String(localized: "Connection"))
-        connectionSection = section
-
-        configureTextField(displayNameField, placeholder: String(localized: "e.g. Home NAS Media"), disableAutocorrect: false)
-        section.addLabeledRow(title: String(localized: "Display Name"), control: makeExpandingFieldWrapper(displayNameField), maxLabelWidth: 180)
-
-        for proto in ShareProtocol.allCases {
-            protocolPopUp.addItem(withTitle: proto.displayName)
-        }
-        protocolPopUp.target = self
-        protocolPopUp.action = #selector(protocolChanged)
-        section.addLabeledRow(title: String(localized: "Protocol"), control: protocolPopUp, maxLabelWidth: 180)
-
-        let noteContainer = makeInfoRow(label: readOnlyNoteLabel)
-        readOnlyNoteRow = section.addRow(noteContainer)
-
-        configureTextField(hostField, placeholder: String(localized: "e.g. 192.168.1.50 or nas.local"), disableAutocorrect: true)
-        section.addLabeledRow(title: String(localized: "Server / IP"), control: makeExpandingFieldWrapper(hostField), maxLabelWidth: 180)
-
-        configureTextField(portField, placeholder: "", disableAutocorrect: true)
-        portResetButton.bezelStyle = .rounded
-        portResetButton.controlSize = .small
-        portResetButton.target = self
-        portResetButton.action = #selector(resetPortClicked)
-        portResetButton.translatesAutoresizingMaskIntoConstraints = false
-        portResetButton.setContentHuggingPriority(.required, for: .horizontal)
-
-        let portStack = NSStackView(views: [portField, portResetButton])
-        portStack.orientation = .horizontal
-        portStack.spacing = 8
-        portStack.translatesAutoresizingMaskIntoConstraints = false
-        let portPreferredWidth = portStack.widthAnchor.constraint(equalToConstant: 250)
-        portPreferredWidth.priority = .defaultHigh
-        portPreferredWidth.isActive = true
-        portStack.widthAnchor.constraint(greaterThanOrEqualToConstant: 210).isActive = true
-        section.addLabeledRow(title: String(localized: "Custom Port"), control: portStack, maxLabelWidth: 180)
-
-        portValidationRow = section.addRow(portValidationLabel)
-
-        sharePathsStack.orientation = .vertical
-        sharePathsStack.alignment = .leading
-        sharePathsStack.spacing = 6
-        sharePathsStack.translatesAutoresizingMaskIntoConstraints = false
-
-        addPathButton.image = AppKitUI.makeSymbolImage(named: "plus", pointSize: 10.5)
-        addPathButton.imagePosition = .imageLeading
-        addPathButton.bezelStyle = .rounded
-        addPathButton.controlSize = .small
-        addPathButton.target = self
-        addPathButton.action = #selector(addPathClicked)
-        addPathButton.translatesAutoresizingMaskIntoConstraints = false
-
-        let sharePathsControl = NSStackView(views: [sharePathsStack, addPathButton])
-        sharePathsControl.orientation = .vertical
-        sharePathsControl.alignment = .leading
-        sharePathsControl.spacing = 6
-        sharePathsControl.translatesAutoresizingMaskIntoConstraints = false
-        let pathsPreferredWidth = sharePathsControl.widthAnchor.constraint(equalToConstant: 250)
-        pathsPreferredWidth.priority = .defaultHigh
-        pathsPreferredWidth.isActive = true
-        sharePathsControl.widthAnchor.constraint(greaterThanOrEqualToConstant: 210).isActive = true
-        sharePathsStack.widthAnchor.constraint(equalTo: sharePathsControl.widthAnchor).isActive = true
-
-        sharePathTitleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        let pathRow = NSView()
-        pathRow.addSubview(sharePathTitleLabel)
-        pathRow.addSubview(sharePathsControl)
-        NSLayoutConstraint.activate([
-            sharePathTitleLabel.leadingAnchor.constraint(equalTo: pathRow.leadingAnchor),
-            sharePathTitleLabel.topAnchor.constraint(equalTo: sharePathsControl.topAnchor, constant: 3),
-            sharePathTitleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 180),
-            sharePathsControl.leadingAnchor.constraint(greaterThanOrEqualTo: sharePathTitleLabel.trailingAnchor, constant: 12),
-            sharePathsControl.trailingAnchor.constraint(equalTo: pathRow.trailingAnchor),
-            sharePathsControl.topAnchor.constraint(equalTo: pathRow.topAnchor),
-            sharePathsControl.bottomAnchor.constraint(equalTo: pathRow.bottomAnchor)
-        ])
-        section.addRow(pathRow)
-
-        pathValidationRow = section.addRow(pathValidationLabel)
-
-        let smbNoteLabel = AppKitUI.makeLabel(
-            String(localized: "Leave this blank to connect to the server root. macOS will ask which shares to mount if the server root cannot be mounted directly."),
-            font: Design.Typography.secondary,
-            color: .secondaryLabelColor
-        )
-        smbRootNoteRow = section.addRow(makeInfoRow(label: smbNoteLabel))
-
-        mountURLTitleLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        mountURLLabel.isSelectable = true
-        let mountURLContainer = NSView()
-        mountURLContainer.addSubview(mountURLTitleLabel)
-        mountURLContainer.addSubview(mountURLLabel)
-        NSLayoutConstraint.activate([
-            mountURLTitleLabel.leadingAnchor.constraint(equalTo: mountURLContainer.leadingAnchor),
-            mountURLTitleLabel.firstBaselineAnchor.constraint(equalTo: mountURLLabel.firstBaselineAnchor),
-            mountURLTitleLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 180),
-            mountURLLabel.leadingAnchor.constraint(greaterThanOrEqualTo: mountURLTitleLabel.trailingAnchor, constant: 12),
-            mountURLLabel.trailingAnchor.constraint(equalTo: mountURLContainer.trailingAnchor),
-            mountURLLabel.topAnchor.constraint(equalTo: mountURLContainer.topAnchor),
-            mountURLLabel.bottomAnchor.constraint(equalTo: mountURLContainer.bottomAnchor)
-        ])
-        mountURLRow = section.addRow(mountURLContainer)
-
-        return section
-    }
-
-    private func makeCredentialsSection() -> SettingsSectionView {
-        let section = SettingsSectionView(title: String(localized: "Credentials (Stored in Keychain)"))
-        credentialsSection = section
-
-        guestSwitch.controlSize = .small
-        guestSwitch.target = self
-        guestSwitch.action = #selector(guestToggled)
-        section.addLabeledRow(title: String(localized: "Guest / Anonymous Access"), control: guestSwitch, maxLabelWidth: 180)
-
-        appleIDNoteRow = section.addRow(makeInfoRow(label: appleIDNoteLabel))
-
-        configureTextField(usernameField, placeholder: String(localized: "Account username"), disableAutocorrect: true)
-        usernameRow = section.addLabeledRow(title: String(localized: "Username"), control: makeExpandingFieldWrapper(usernameField), maxLabelWidth: 180)
-
-        passwordField.delegate = self
-        passwordField.placeholderString = String(localized: "Stored securely in macOS Keychain")
-        passwordField.translatesAutoresizingMaskIntoConstraints = false
-        passwordRow = section.addLabeledRow(title: String(localized: "Password"), control: makeExpandingFieldWrapper(passwordField), maxLabelWidth: 180)
-
-        passwordSpinner.style = .spinning
-        passwordSpinner.controlSize = .small
-        passwordSpinner.isDisplayedWhenStopped = false
-        passwordSpinner.translatesAutoresizingMaskIntoConstraints = false
-
-        let statusStack = NSStackView(views: [passwordSpinner, passwordStatusLabel])
-        statusStack.orientation = .horizontal
-        statusStack.spacing = 6
-        statusStack.translatesAutoresizingMaskIntoConstraints = false
-        passwordStatusRow = section.addRow(statusStack)
-
-        return section
-    }
-
-    private func makeNetworkSection() -> SettingsSectionView {
-        let section = SettingsSectionView(title: String(localized: "Network Filter"))
-
-        configureTextField(wifiSSIDField, placeholder: String(localized: "Any network (optional)"), disableAutocorrect: true)
-
-        useCurrentSSIDButton.bezelStyle = .rounded
-        useCurrentSSIDButton.controlSize = .small
-        useCurrentSSIDButton.target = self
-        useCurrentSSIDButton.action = #selector(useCurrentSSIDClicked)
-        useCurrentSSIDButton.translatesAutoresizingMaskIntoConstraints = false
-        useCurrentSSIDButton.setContentHuggingPriority(.required, for: .horizontal)
-
-        ssidSpinner.style = .spinning
-        ssidSpinner.controlSize = .small
-        ssidSpinner.isDisplayedWhenStopped = false
-        ssidSpinner.translatesAutoresizingMaskIntoConstraints = false
-
-        let ssidControl = NSView()
-        ssidControl.translatesAutoresizingMaskIntoConstraints = false
-        ssidControl.addSubview(wifiSSIDField)
-        ssidControl.addSubview(useCurrentSSIDButton)
-        ssidControl.addSubview(ssidSpinner)
-        let ssidWidth = ssidControl.widthAnchor.constraint(equalToConstant: 250)
-        ssidWidth.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            ssidWidth,
-            ssidControl.widthAnchor.constraint(greaterThanOrEqualToConstant: 210),
-
-            wifiSSIDField.leadingAnchor.constraint(equalTo: ssidControl.leadingAnchor),
-            wifiSSIDField.topAnchor.constraint(equalTo: ssidControl.topAnchor),
-            wifiSSIDField.bottomAnchor.constraint(equalTo: ssidControl.bottomAnchor),
-
-            useCurrentSSIDButton.leadingAnchor.constraint(equalTo: wifiSSIDField.trailingAnchor, constant: 8),
-            useCurrentSSIDButton.trailingAnchor.constraint(equalTo: ssidControl.trailingAnchor),
-            useCurrentSSIDButton.centerYAnchor.constraint(equalTo: wifiSSIDField.centerYAnchor),
-
-            ssidSpinner.centerXAnchor.constraint(equalTo: useCurrentSSIDButton.centerXAnchor),
-            ssidSpinner.centerYAnchor.constraint(equalTo: useCurrentSSIDButton.centerYAnchor)
-        ])
-        section.addLabeledRow(title: String(localized: "Required Wi-Fi SSID"), control: ssidControl)
-
-        locationSettingsButton.bezelStyle = .rounded
-        locationSettingsButton.controlSize = .small
-        locationSettingsButton.target = self
-        locationSettingsButton.action = #selector(openLocationSettingsClicked)
-        locationSettingsButton.translatesAutoresizingMaskIntoConstraints = false
-        locationSettingsButton.setContentHuggingPriority(.required, for: .horizontal)
-
-        let noteStack = NSStackView(views: [ssidNoteLabel, locationSettingsButton])
-        noteStack.orientation = .horizontal
-        noteStack.alignment = .centerY
-        noteStack.spacing = 10
-        noteStack.translatesAutoresizingMaskIntoConstraints = false
-        section.addRow(noteStack)
-
-        return section
-    }
-
-    private func makeReconnectSection() -> SettingsSectionView {
-        let section = SettingsSectionView(title: String(localized: "Automatic Reconnect"))
-        reconnectSection = section
-
-        reconnectStatusIcon.translatesAutoresizingMaskIntoConstraints = false
-        reconnectStatusIcon.setContentHuggingPriority(.required, for: .horizontal)
-
-        reconnectStatusSpinner.style = .spinning
-        reconnectStatusSpinner.controlSize = .small
-        reconnectStatusSpinner.isDisplayedWhenStopped = false
-        reconnectStatusSpinner.translatesAutoresizingMaskIntoConstraints = false
-
-        retryNowButton.bezelStyle = .rounded
-        retryNowButton.controlSize = .small
-        retryNowButton.target = self
-        retryNowButton.action = #selector(retryNowClicked)
-        retryNowButton.translatesAutoresizingMaskIntoConstraints = false
-        retryNowButton.setContentHuggingPriority(.required, for: .horizontal)
-
-        let statusContainer = NSView()
-        statusContainer.translatesAutoresizingMaskIntoConstraints = false
-        statusContainer.addSubview(reconnectStatusIcon)
-        statusContainer.addSubview(reconnectStatusSpinner)
-        statusContainer.addSubview(reconnectStatusLabel)
-        statusContainer.addSubview(retryNowButton)
-        NSLayoutConstraint.activate([
-            reconnectStatusIcon.leadingAnchor.constraint(equalTo: statusContainer.leadingAnchor),
-            reconnectStatusIcon.centerYAnchor.constraint(equalTo: statusContainer.centerYAnchor),
-            reconnectStatusIcon.widthAnchor.constraint(equalToConstant: 14),
-            reconnectStatusIcon.heightAnchor.constraint(equalToConstant: 14),
-
-            reconnectStatusSpinner.centerXAnchor.constraint(equalTo: reconnectStatusIcon.centerXAnchor),
-            reconnectStatusSpinner.centerYAnchor.constraint(equalTo: reconnectStatusIcon.centerYAnchor),
-
-            reconnectStatusLabel.leadingAnchor.constraint(equalTo: reconnectStatusIcon.trailingAnchor, constant: 8),
-            reconnectStatusLabel.topAnchor.constraint(equalTo: statusContainer.topAnchor),
-            reconnectStatusLabel.bottomAnchor.constraint(equalTo: statusContainer.bottomAnchor),
-            reconnectStatusLabel.trailingAnchor.constraint(lessThanOrEqualTo: retryNowButton.leadingAnchor, constant: -10),
-
-            retryNowButton.trailingAnchor.constraint(equalTo: statusContainer.trailingAnchor),
-            retryNowButton.centerYAnchor.constraint(equalTo: statusContainer.centerYAnchor)
-        ])
-        reconnectStatusRow = section.addRow(statusContainer)
-
-        pauseAutoReconnectSwitch.controlSize = .small
-        pauseAutoReconnectSwitch.target = self
-        pauseAutoReconnectSwitch.action = #selector(pauseAutoReconnectToggled)
-        section.addLabeledRow(
-            title: String(localized: "Pause Automatic Reconnect"),
-            control: pauseAutoReconnectSwitch,
-            maxLabelWidth: 180
-        )
-
-        for mode in RetryBackoffMode.allCases {
-            retryModePopUp.addItem(withTitle: mode.displayName)
-        }
-        retryModePopUp.target = self
-        retryModePopUp.action = #selector(retryModeChanged)
-        section.addLabeledRow(
-            title: String(localized: "Retry Behavior"),
-            control: retryModePopUp,
-            maxLabelWidth: 180
-        )
-
-        initialDelayRow = section.addLabeledRow(
-            title: String(localized: "Initial Delay"),
-            control: makeNumericStepperControl(
-                field: initialDelayField,
-                stepper: initialDelayStepper,
-                min: Double(ShareRetryPolicy.minimumDelaySeconds),
-                max: Double(ShareRetryPolicy.maximumDelaySeconds),
-                step: 5,
-                unitText: String(localized: "seconds"),
-                action: #selector(initialDelayStepped)
-            ),
-            maxLabelWidth: 180
-        )
-
-        maxDelayRow = section.addLabeledRow(
-            title: String(localized: "Maximum Delay"),
-            control: makeNumericStepperControl(
-                field: maxDelayField,
-                stepper: maxDelayStepper,
-                min: Double(ShareRetryPolicy.minimumDelaySeconds),
-                max: Double(ShareRetryPolicy.maximumDelaySeconds),
-                step: 15,
-                unitText: String(localized: "seconds"),
-                action: #selector(maxDelayStepped)
-            ),
-            maxLabelWidth: 180
-        )
-
-        fixedIntervalRow = section.addLabeledRow(
-            title: String(localized: "Retry Interval"),
-            control: makeNumericStepperControl(
-                field: fixedIntervalField,
-                stepper: fixedIntervalStepper,
-                min: Double(ShareRetryPolicy.minimumDelaySeconds),
-                max: Double(ShareRetryPolicy.maximumDelaySeconds),
-                step: 5,
-                unitText: String(localized: "seconds"),
-                action: #selector(fixedIntervalStepped)
-            ),
-            maxLabelWidth: 180
-        )
-
-        retryDelayValidationRow = section.addRow(retryDelayValidationLabel)
-
-        limitRetriesSwitch.controlSize = .small
-        limitRetriesSwitch.target = self
-        limitRetriesSwitch.action = #selector(limitRetriesToggled)
-        section.addLabeledRow(
-            title: String(localized: "Limit Retry Attempts"),
-            control: limitRetriesSwitch,
-            maxLabelWidth: 180
-        )
-
-        maxAttemptsRow = section.addLabeledRow(
-            title: String(localized: "Maximum Retries"),
-            control: makeNumericStepperControl(
-                field: maxAttemptsField,
-                stepper: maxAttemptsStepper,
-                min: Double(ShareRetryPolicy.minimumMaxAttempts),
-                max: Double(ShareRetryPolicy.maximumMaxAttempts),
-                step: 1,
-                unitText: String(localized: "retries"),
-                action: #selector(maxAttemptsStepped)
-            ),
-            maxLabelWidth: 180
-        )
-
-        maxAttemptsValidationRow = section.addRow(maxAttemptsValidationLabel)
-
-        section.addRow(makeInfoRow(label: retrySummaryLabel))
-
-        return section
-    }
-
-    private func makeNumericStepperControl(
-        field: NSTextField,
-        stepper: NSStepper,
-        min: Double,
-        max: Double,
-        step: Double,
-        unitText: String,
-        action: Selector
-    ) -> NSView {
-        configureTextField(field, placeholder: "", disableAutocorrect: true)
-        field.alignment = .right
-        field.widthAnchor.constraint(equalToConstant: 64).isActive = true
-
-        stepper.minValue = min
-        stepper.maxValue = max
-        stepper.increment = step
-        stepper.valueWraps = false
-        stepper.controlSize = .small
-        stepper.target = self
-        stepper.action = action
-        stepper.translatesAutoresizingMaskIntoConstraints = false
-
-        let unitLabel = AppKitUI.makeLabel(
-            unitText,
-            font: Design.Typography.secondary,
-            color: .secondaryLabelColor,
-            singleLine: true
-        )
-
-        let stack = NSStackView(views: [field, stepper, unitLabel])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 6
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        return stack
-    }
-
-    private func setupBanner() {
-        bannerDivider.isHidden = true
-        bannerContainer.isHidden = true
-        bannerContainer.translatesAutoresizingMaskIntoConstraints = false
-
-        bannerIcon.translatesAutoresizingMaskIntoConstraints = false
-        bannerIcon.setContentHuggingPriority(.required, for: .horizontal)
-
-        bannerReloadButton.isHidden = true
-        bannerReloadButton.bezelStyle = .rounded
-        bannerReloadButton.controlSize = .small
-        bannerReloadButton.target = self
-        bannerReloadButton.action = #selector(reloadFromCurrentSettingsClicked)
-        bannerReloadButton.setAccessibilityLabel(String(localized: "Reload the saved share settings"))
-        bannerReloadButton.translatesAutoresizingMaskIntoConstraints = false
-        bannerReloadButton.setContentHuggingPriority(.required, for: .horizontal)
-
-        bannerContainer.addSubview(bannerIcon)
-        bannerContainer.addSubview(bannerLabel)
-        bannerContainer.addSubview(bannerReloadButton)
-
-        NSLayoutConstraint.activate([
-            bannerIcon.leadingAnchor.constraint(equalTo: bannerContainer.leadingAnchor, constant: 16),
-            bannerIcon.centerYAnchor.constraint(equalTo: bannerContainer.centerYAnchor),
-
-            bannerLabel.leadingAnchor.constraint(equalTo: bannerIcon.trailingAnchor, constant: 6),
-            bannerLabel.centerYAnchor.constraint(equalTo: bannerContainer.centerYAnchor),
-            bannerLabel.topAnchor.constraint(greaterThanOrEqualTo: bannerContainer.topAnchor, constant: 8),
-            bannerLabel.bottomAnchor.constraint(lessThanOrEqualTo: bannerContainer.bottomAnchor, constant: -8),
-            bannerLabel.trailingAnchor.constraint(lessThanOrEqualTo: bannerReloadButton.leadingAnchor, constant: -10),
-
-            bannerReloadButton.trailingAnchor.constraint(equalTo: bannerContainer.trailingAnchor, constant: -16),
-            bannerReloadButton.centerYAnchor.constraint(equalTo: bannerContainer.centerYAnchor)
-        ])
-    }
-
-    private func makeFooterBar() -> NSView {
-        let footer = NSView()
-        footer.translatesAutoresizingMaskIntoConstraints = false
-
-        testButton.bezelStyle = .rounded
-        testButton.target = self
-        testButton.action = #selector(testConnectionClicked)
-        testButton.translatesAutoresizingMaskIntoConstraints = false
-
-        secondaryButton.bezelStyle = .rounded
-        secondaryButton.target = self
-        secondaryButton.action = #selector(secondaryClicked)
-        secondaryButton.translatesAutoresizingMaskIntoConstraints = false
-
-        saveButton.bezelStyle = .rounded
-        saveButton.keyEquivalent = "\r"
-        saveButton.target = self
-        saveButton.action = #selector(saveClicked)
-        saveButton.translatesAutoresizingMaskIntoConstraints = false
-
-        footer.addSubview(testButton)
-        footer.addSubview(secondaryButton)
-        footer.addSubview(saveButton)
-
-        NSLayoutConstraint.activate([
-            testButton.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 16),
-            testButton.topAnchor.constraint(equalTo: footer.topAnchor, constant: 10),
-            testButton.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -10),
-
-            secondaryButton.trailingAnchor.constraint(equalTo: saveButton.leadingAnchor, constant: -8),
-            secondaryButton.centerYAnchor.constraint(equalTo: testButton.centerYAnchor),
-
-            saveButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
-            saveButton.centerYAnchor.constraint(equalTo: testButton.centerYAnchor)
-        ])
-
-        return footer
-    }
-
-    private func configureTextField(_ field: NSTextField, placeholder: String, disableAutocorrect: Bool) {
-        field.delegate = self
-        field.placeholderString = placeholder
-        field.translatesAutoresizingMaskIntoConstraints = false
-        if disableAutocorrect {
-            field.isAutomaticTextCompletionEnabled = false
-        }
-    }
-
-    private func makeExpandingFieldWrapper(_ field: NSView) -> NSView {
-        field.translatesAutoresizingMaskIntoConstraints = false
-        let preferredWidth = field.widthAnchor.constraint(equalToConstant: 250)
-        preferredWidth.priority = .defaultHigh
-        preferredWidth.isActive = true
-        field.widthAnchor.constraint(greaterThanOrEqualToConstant: 210).isActive = true
-        return field
-    }
-
-    private func makeInfoRow(label: NSTextField) -> NSView {
-        let container = NSView()
-        let icon = NSImageView()
-        icon.image = AppKitUI.makeSymbolImage(named: "info.circle", pointSize: 12)
-        icon.contentTintColor = .secondaryLabelColor
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-
-        container.addSubview(icon)
-        container.addSubview(label)
-        NSLayoutConstraint.activate([
-            icon.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            icon.topAnchor.constraint(equalTo: container.topAnchor, constant: 1),
-            label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
-            label.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            label.topAnchor.constraint(equalTo: container.topAnchor),
-            label.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
-        return container
-    }
-
     // MARK: - State Synchronization
 
     private func populateInitialFields() {
@@ -973,7 +392,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         field.stringValue = value
 
         let removeButton = NSButton()
-        removeButton.image = AppKitUI.makeSymbolImage(named: "minus.circle", pointSize: 13)
+        removeButton.image = AppKitUI.makeSymbolImage(named: "minus.circle", pointSize: Design.Icon.row)
         removeButton.isBordered = false
         removeButton.contentTintColor = .secondaryLabelColor
         removeButton.toolTip = String(localized: "Remove Path")
@@ -1185,14 +604,14 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
 
         if let adoptionMountPoint {
             if isAdoptedMountDisconnected {
-                adoptionIcon.image = AppKitUI.makeSymbolImage(named: "exclamationmark.triangle.fill", pointSize: 15)
+                adoptionIcon.image = AppKitUI.makeSymbolImage(named: "exclamationmark.triangle.fill", pointSize: Design.Icon.title)
                 adoptionIcon.contentTintColor = .statusWarning
                 adoptionTitleLabel.stringValue = String(localized: "Active Mount Disconnected")
                 adoptionDetailLabel.stringValue = String(
                     localized: "The mount at \(adoptionMountPoint.path) is no longer mounted. You can still save these verified settings and ShareKeeper will reconnect it automatically."
                 )
             } else {
-                adoptionIcon.image = AppKitUI.makeSymbolImage(named: "externaldrive.connected.to.line.below", pointSize: 15)
+                adoptionIcon.image = AppKitUI.makeSymbolImage(named: "externaldrive.connected.to.line.below", pointSize: Design.Icon.title)
                 adoptionIcon.contentTintColor = .statusSuccess
                 adoptionTitleLabel.stringValue = String(localized: "Adopting Active Mount")
                 adoptionDetailLabel.stringValue = String(
@@ -1352,7 +771,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             }
             bannerDivider.isHidden = false
             bannerContainer.isHidden = false
-            bannerIcon.image = AppKitUI.makeSymbolImage(named: symbolName, pointSize: 12)
+            bannerIcon.image = AppKitUI.makeSymbolImage(named: symbolName, pointSize: Design.Icon.caption)
             bannerIcon.contentTintColor = tintColor
             bannerLabel.stringValue = bannerContent.message
             bannerLabel.textColor = tintColor
@@ -1448,7 +867,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         )
 
         if let diagnostic {
-            diagnosticsIcon.image = AppKitUI.makeSymbolImage(named: diagnostic.stage.symbolName, pointSize: 15)
+            diagnosticsIcon.image = AppKitUI.makeSymbolImage(named: diagnostic.stage.symbolName, pointSize: Design.Icon.title)
             diagnosticsIcon.contentTintColor = presentation.iconTint
             if let code = diagnostic.statusCode {
                 diagnosticsStageLabel.stringValue = String(localized: "\(diagnostic.stage.title) (code \(code))")
@@ -1458,7 +877,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             diagnosticsSummaryLabel.stringValue = diagnostic.summary
             diagnosticsNextStepLabel.stringValue = String(localized: "Next step: \(diagnostic.nextStep)")
         } else {
-            diagnosticsIcon.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: 15)
+            diagnosticsIcon.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: Design.Icon.title)
             diagnosticsIcon.contentTintColor = presentation.iconTint
             diagnosticsStageLabel.stringValue = presentation.statusText
             diagnosticsSummaryLabel.stringValue = status.isConnecting
@@ -1522,7 +941,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         } else {
             reconnectStatusSpinner.stopAnimation(nil)
             reconnectStatusIcon.isHidden = false
-            reconnectStatusIcon.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: 13)
+            reconnectStatusIcon.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: Design.Icon.row)
             reconnectStatusIcon.contentTintColor = presentation.iconTint
         }
 
@@ -1567,7 +986,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
 
     private func updateFooterButtons() {
         testButton.title = isTesting
-            ? String(localized: "Testing...")
+            ? String(localized: "Testing…")
             : String(localized: "Test Connection")
         testButton.isEnabled = !isTesting && !isLoadingPassword && canTestConnection
 
@@ -1596,7 +1015,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         }
 
         if isSaving {
-            saveButton.title = String(localized: "Saving...")
+            saveButton.title = String(localized: "Saving…")
         } else if isAdopting {
             saveButton.title = String(localized: "Adopt Share")
         } else {
@@ -1633,7 +1052,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
 
     // MARK: - Actions
 
-    @objc private func protocolChanged() {
+    @objc func protocolChanged() {
         let selectedIndex = protocolPopUp.indexOfSelectedItem
         guard ShareProtocol.allCases.indices.contains(selectedIndex) else { return }
         let newProto = ShareProtocol.allCases[selectedIndex]
@@ -1646,12 +1065,12 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         updateUIState()
     }
 
-    @objc private func resetPortClicked() {
+    @objc func resetPortClicked() {
         portField.stringValue = ""
         updateUIState()
     }
 
-    @objc private func addPathClicked() {
+    @objc func addPathClicked() {
         let entry = appendPathRow(with: "")
         updateUIState()
         view.window?.makeFirstResponder(entry.field)
@@ -1668,12 +1087,12 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         updateUIState()
     }
 
-    @objc private func guestToggled() {
+    @objc func guestToggled() {
         saveError = nil
         updateUIState()
     }
 
-    @objc private func useCurrentSSIDClicked() {
+    @objc func useCurrentSSIDClicked() {
         ssidNotice = nil
         ssidPermissionDenied = false
         isResolvingSSID = true
@@ -1699,13 +1118,13 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         }
     }
 
-    @objc private func openLocationSettingsClicked() {
+    @objc func openLocationSettingsClicked() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
             NSWorkspace.shared.open(url)
         }
     }
 
-    @objc private func testConnectionClicked() {
+    @objc func testConnectionClicked() {
         syncDraftFromFields()
         let candidate = builtDraft
         let secret = passwordField.stringValue
@@ -1737,15 +1156,15 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         }
     }
 
-    @objc private func pauseAutoReconnectToggled() {
+    @objc func pauseAutoReconnectToggled() {
         updateUIState()
     }
 
-    @objc private func retryModeChanged() {
+    @objc func retryModeChanged() {
         updateUIState()
     }
 
-    @objc private func initialDelayStepped() {
+    @objc func initialDelayStepped() {
         let value = ShareRetryPolicy.clampedDelay(initialDelayStepper.integerValue)
         initialDelayField.stringValue = String(value)
         if let currentMax = parsedInt(from: maxDelayField), currentMax < value {
@@ -1755,7 +1174,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         updateUIState()
     }
 
-    @objc private func maxDelayStepped() {
+    @objc func maxDelayStepped() {
         var value = ShareRetryPolicy.clampedDelay(maxDelayStepper.integerValue)
         if let currentInitial = parsedInt(from: initialDelayField), value < currentInitial {
             value = currentInitial
@@ -1765,13 +1184,13 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         updateUIState()
     }
 
-    @objc private func fixedIntervalStepped() {
+    @objc func fixedIntervalStepped() {
         let value = ShareRetryPolicy.clampedDelay(fixedIntervalStepper.integerValue)
         fixedIntervalField.stringValue = String(value)
         updateUIState()
     }
 
-    @objc private func limitRetriesToggled() {
+    @objc func limitRetriesToggled() {
         if limitRetriesSwitch.state == .on, parsedInt(from: maxAttemptsField) == nil {
             maxAttemptsField.stringValue = "5"
             maxAttemptsStepper.integerValue = 5
@@ -1779,7 +1198,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         updateUIState()
     }
 
-    @objc private func maxAttemptsStepped() {
+    @objc func maxAttemptsStepped() {
         let value = ShareRetryPolicy.clampedAttempts(maxAttemptsStepper.integerValue)
         maxAttemptsField.stringValue = String(value)
         updateUIState()
@@ -1787,7 +1206,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
 
     /// Adopts the saved configuration, discarding this form's unsaved typing, after an
     /// external change was flagged.
-    @objc private func reloadFromCurrentSettingsClicked() {
+    @objc func reloadFromCurrentSettingsClicked() {
         guard let latestShare = viewModel.shares.first(where: { $0.id == originalShare.id }) else {
             externalChangeNotice = nil
             updateUIState()
@@ -1826,14 +1245,14 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         }
     }
 
-    @objc private func retryNowClicked() {
+    @objc func retryNowClicked() {
         let share = viewModel.shares.first(where: { $0.id == originalShare.id }) ?? originalShare
         Task { [weak self] in
             await self?.viewModel.retryShareNow(share)
         }
     }
 
-    @objc private func copyDiagnosticReportClicked() {
+    @objc func copyDiagnosticReportClicked() {
         let latestShare = viewModel.shares.first(where: { $0.id == originalShare.id }) ?? originalShare
         let report = viewModel.diagnosticReport(forShareID: latestShare.id)
         let pasteboard = NSPasteboard.general
@@ -1849,7 +1268,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         }
     }
 
-    @objc private func secondaryClicked() {
+    @objc func secondaryClicked() {
         if let onCancelNew {
             onCancelNew()
             return
@@ -1865,7 +1284,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         }
     }
 
-    @objc private func saveClicked() {
+    @objc func saveClicked() {
         syncDraftFromFields()
         guard isFormValid, !isSaving else { return }
         let candidate = builtDraft

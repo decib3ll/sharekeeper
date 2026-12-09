@@ -418,17 +418,17 @@ private extension NWInterface.InterfaceType {
     nonisolated var label: String {
         switch self {
         case .wifi:
-            return "wifi"
+            return String(localized: "Wi-Fi")
         case .wiredEthernet:
-            return "ethernet"
+            return String(localized: "Ethernet")
         case .cellular:
-            return "cellular"
+            return String(localized: "Cellular")
         case .loopback:
-            return "loopback"
+            return String(localized: "Loopback")
         case .other:
-            return "other"
+            return String(localized: "Other")
         @unknown default:
-            return "unknown"
+            return String(localized: "Unknown")
         }
     }
 }

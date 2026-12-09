@@ -221,8 +221,8 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
         NSLayoutConstraint.activate([
             bannerIcon.leadingAnchor.constraint(equalTo: bannerContainer.leadingAnchor, constant: 4),
             bannerIcon.centerYAnchor.constraint(equalTo: bannerContainer.centerYAnchor),
-            bannerIcon.widthAnchor.constraint(equalToConstant: 13),
-            bannerIcon.heightAnchor.constraint(equalToConstant: 13),
+            bannerIcon.widthAnchor.constraint(equalToConstant: Design.Icon.frameInline),
+            bannerIcon.heightAnchor.constraint(equalToConstant: Design.Icon.frameInline),
 
             bannerLabel.leadingAnchor.constraint(equalTo: bannerIcon.trailingAnchor, constant: 6),
             bannerLabel.topAnchor.constraint(equalTo: bannerContainer.topAnchor, constant: 2),
@@ -511,7 +511,7 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
 
     private func makeUnifiedLoggingSection() -> SettingsSectionView {
         let icon = NSImageView()
-        icon.image = AppKitUI.makeSymbolImage(named: "terminal", pointSize: 13)
+        icon.image = AppKitUI.makeSymbolImage(named: "terminal", pointSize: Design.Icon.row)
         icon.contentTintColor = .secondaryLabelColor
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.setContentHuggingPriority(.required, for: .horizontal)
@@ -555,8 +555,8 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: row.leadingAnchor),
             icon.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            icon.widthAnchor.constraint(equalToConstant: 16),
-            icon.heightAnchor.constraint(equalToConstant: 16),
+            icon.widthAnchor.constraint(equalToConstant: Design.Icon.frameField),
+            icon.heightAnchor.constraint(equalToConstant: Design.Icon.frameField),
 
             caption.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 8),
             caption.centerYAnchor.constraint(equalTo: row.centerYAnchor),
@@ -612,7 +612,7 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
         networkMetric.configure(
             value: viewModel.networkSummary,
             caption: String(localized: "Network"),
-            tint: .systemBlue,
+            tint: .controlAccentColor,
             toolTip: viewModel.networkSummary
         )
         connectedMetric.configure(
@@ -623,12 +623,12 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
         recentMetric.configure(
             value: "\(viewModel.logs.count)/50",
             caption: String(localized: "Recent"),
-            tint: .systemTeal
+            tint: .secondaryLabelColor
         )
         retainedMetric.configure(
             value: "\(viewModel.persistedHistoryCount)",
             caption: String(localized: "Retained"),
-            tint: .systemIndigo
+            tint: .secondaryLabelColor
         )
         diagnosticsMetric.configure(
             value: "\(activeDiagnostics)",
@@ -723,7 +723,7 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
             eventsSection.setRow(bannerRow, hidden: false)
             bannerIcon.image = AppKitUI.makeSymbolImage(
                 named: bannerState.isSuccess ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
-                pointSize: 12
+                pointSize: Design.Icon.caption
             )
             bannerIcon.contentTintColor = bannerState.isSuccess ? .statusSuccess : .statusError
             bannerLabel.stringValue = bannerState.message
@@ -795,9 +795,9 @@ final class LogsViewController: NSViewController, NSTableViewDataSource, NSTable
                 let isCancelled = Task.isCancelled
                 self.isExporting = false
                 guard !isCancelled else { return }
-                AppLog.eventHistory.notice("Exported \(count, privacy: .public) event(s) to the selected file.")
+                AppLog.eventHistory.notice("Exported \(count, privacy: .public) events to the selected file.")
                 self.bannerState = (
-                    String(localized: "Exported \(count) event(s) to \(url.lastPathComponent)."),
+                    String(localized: "Exported \(count) events to \(url.lastPathComponent)."),
                     true
                 )
                 self.render(force: true)
@@ -1072,7 +1072,7 @@ private final class LogMetricView: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
-        iconView.image = AppKitUI.makeSymbolImage(named: symbolName, pointSize: 13)
+        iconView.image = AppKitUI.makeSymbolImage(named: symbolName, pointSize: Design.Icon.row)
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.setContentHuggingPriority(.required, for: .horizontal)
 
@@ -1092,8 +1092,8 @@ private final class LogMetricView: NSView {
         NSLayoutConstraint.activate([
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor),
             iconView.topAnchor.constraint(equalTo: topAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 16),
-            iconView.heightAnchor.constraint(equalToConstant: 16),
+            iconView.widthAnchor.constraint(equalToConstant: Design.Icon.frameField),
+            iconView.heightAnchor.constraint(equalToConstant: Design.Icon.frameField),
 
             textStack.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 7),
             textStack.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1196,8 +1196,8 @@ private final class LogLevelCellView: NSTableCellView {
         NSLayoutConstraint.activate([
             iconView.leadingAnchor.constraint(equalTo: leadingAnchor),
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 14),
-            iconView.heightAnchor.constraint(equalToConstant: 14)
+            iconView.widthAnchor.constraint(equalToConstant: Design.Icon.frameRow),
+            iconView.heightAnchor.constraint(equalToConstant: Design.Icon.frameRow)
         ])
     }
 
@@ -1207,7 +1207,7 @@ private final class LogLevelCellView: NSTableCellView {
     }
 
     func configure(level: LogEntry.Level) {
-        iconView.image = AppKitUI.makeSymbolImage(named: level.symbolName, pointSize: 11)
+        iconView.image = AppKitUI.makeSymbolImage(named: level.symbolName, pointSize: Design.Icon.caption)
         iconView.contentTintColor = LogLevelCellView.color(for: level)
         toolTip = level.displayName
         setAccessibilityLabel(level.displayName)
@@ -1307,8 +1307,8 @@ private final class LogCategoryCellView: NSTableCellView {
             stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
             stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
-            iconView.widthAnchor.constraint(equalToConstant: 12),
-            iconView.heightAnchor.constraint(equalToConstant: 12)
+            iconView.widthAnchor.constraint(equalToConstant: Design.Icon.frameSmall),
+            iconView.heightAnchor.constraint(equalToConstant: Design.Icon.frameSmall)
         ])
     }
 
@@ -1320,7 +1320,7 @@ private final class LogCategoryCellView: NSTableCellView {
     func configure(category: LogCategory?) {
         let name = category?.displayName ?? String(localized: "General")
         let symbol = category?.symbolName ?? "circle.dashed"
-        iconView.image = AppKitUI.makeSymbolImage(named: symbol, pointSize: 10)
+        iconView.image = AppKitUI.makeSymbolImage(named: symbol, pointSize: Design.Icon.badge)
         categoryLabel.stringValue = name
         setAccessibilityLabel(name)
     }

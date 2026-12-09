@@ -91,7 +91,7 @@ nonisolated struct SystemNetFSClient: NetFSClient {
                 mountPoints: Self.parseMountPoints(mountPoints)
             )
             AppLog.netFS.debug(
-                "NetFS mount finished with status \(status, privacy: .public) and \(report.mountPoints.count, privacy: .public) mount point(s)."
+                "NetFS mount finished with status \(status, privacy: .public) and \(report.mountPoints.count, privacy: .public) mount points."
             )
             completion(report)
         }

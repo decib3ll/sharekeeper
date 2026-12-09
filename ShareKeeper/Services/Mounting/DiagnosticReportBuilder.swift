@@ -41,7 +41,7 @@ nonisolated enum DiagnosticReportBuilder {
         lines.append("Network: \(DiagnosticRedactor.redact(snapshot.networkSummary))")
         lines.append("Configured Shares: \(snapshot.shares.count)")
         lines.append(
-            "History: \(snapshot.logs.count) in-memory event(s), \(snapshot.persistedHistoryCount) persisted event(s) "
+            "History: \(snapshot.logs.count) in-memory events, \(snapshot.persistedHistoryCount) persisted events "
             + "(retention: \(retentionPolicy.maxFileSizeBytes / (1024 * 1024)) MB/file, "
             + "up to \(retentionPolicy.maxRotatedFiles) rotated files, \(retentionPolicy.maxAgeDays) days)"
         )

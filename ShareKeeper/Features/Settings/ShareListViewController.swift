@@ -660,7 +660,7 @@ private final class ShareSidebarViewController: NSViewController {
 
         let divider = AppKitUI.makeSeparator()
 
-        addButton.image = AppKitUI.makeSymbolImage(named: "plus", pointSize: 12)
+        addButton.image = AppKitUI.makeSymbolImage(named: "plus", pointSize: Design.Icon.caption)
         addButton.isBordered = false
         addButton.toolTip = String(localized: "Add Share")
         addButton.setAccessibilityLabel(String(localized: "Add Share"))
@@ -668,7 +668,7 @@ private final class ShareSidebarViewController: NSViewController {
         addButton.action = #selector(addClicked)
         addButton.translatesAutoresizingMaskIntoConstraints = false
 
-        removeButton.image = AppKitUI.makeSymbolImage(named: "minus", pointSize: 12)
+        removeButton.image = AppKitUI.makeSymbolImage(named: "minus", pointSize: Design.Icon.caption)
         removeButton.isBordered = false
         removeButton.toolTip = String(localized: "Remove Selected Share")
         removeButton.setAccessibilityLabel(String(localized: "Remove Selected Share"))
@@ -676,7 +676,7 @@ private final class ShareSidebarViewController: NSViewController {
         removeButton.action = #selector(removeClicked)
         removeButton.translatesAutoresizingMaskIntoConstraints = false
 
-        refreshButton.image = AppKitUI.makeSymbolImage(named: "arrow.clockwise", pointSize: 11.5)
+        refreshButton.image = AppKitUI.makeSymbolImage(named: "arrow.clockwise", pointSize: Design.Icon.detail)
         refreshButton.isBordered = false
         refreshButton.toolTip = String(localized: "Refresh Active Mounts")
         refreshButton.setAccessibilityLabel(String(localized: "Refresh Active Mounts"))
@@ -881,7 +881,7 @@ private final class ShareSidebarCellView: NSTableCellView {
             diagnostic: diagnostic
         )
         statusTint = presentation.iconTint
-        iconView.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: 11)
+        iconView.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: Design.Icon.caption)
         nameLabel.stringValue = share.effectiveDisplayName
         badgeView.configure(protocolType: share.protocolType)
         if share.isAutoReconnectPaused {
@@ -979,12 +979,12 @@ private final class AdoptCandidateSidebarCellView: NSTableCellView {
         badgeView.configure(protocolType: candidate.detectedProtocol)
 
         if candidate.isAdoptable {
-            iconView.image = AppKitUI.makeSymbolImage(named: "externaldrive.badge.plus", pointSize: 11)
+            iconView.image = AppKitUI.makeSymbolImage(named: "externaldrive.badge.plus", pointSize: Design.Icon.caption)
             defaultIconTint = .statusSuccess
             defaultSummaryColor = .secondaryLabelColor
             summaryLabel.stringValue = candidate.destinationSummary
         } else {
-            iconView.image = AppKitUI.makeSymbolImage(named: "externaldrive.badge.exclamationmark", pointSize: 11)
+            iconView.image = AppKitUI.makeSymbolImage(named: "externaldrive.badge.exclamationmark", pointSize: Design.Icon.caption)
             defaultIconTint = .statusWarning
             defaultSummaryColor = .statusWarning
             let badgeText = candidate.ineligibilityReason?.shortBadge ?? String(localized: "Incomplete")
@@ -1056,7 +1056,7 @@ private final class IneligibleMountDetailViewController: NSViewController {
         root.translatesAutoresizingMaskIntoConstraints = false
 
         let icon = NSImageView()
-        icon.image = AppKitUI.makeSymbolImage(named: "externaldrive.badge.exclamationmark", pointSize: 32)
+        icon.image = AppKitUI.makeSymbolImage(named: "externaldrive.badge.exclamationmark", pointSize: Design.Icon.hero)
         icon.contentTintColor = .statusWarning
         icon.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1154,26 +1154,6 @@ private final class EmptyShareDetailViewController: NSViewController {
     }
 
     override func loadView() {
-        let root = NSView()
-        root.translatesAutoresizingMaskIntoConstraints = false
-
-        let icon = NSImageView()
-        icon.image = AppKitUI.makeSymbolImage(named: "externaldrive.badge.plus", pointSize: 32)
-        icon.contentTintColor = .secondaryLabelColor
-        icon.translatesAutoresizingMaskIntoConstraints = false
-
-        let title = AppKitUI.makeLabel(
-            String(localized: "Select or Add a Network Share"),
-            font: Design.Typography.rowTitle,
-            singleLine: true
-        )
-
-        let subtitleText = hasAdoptableMounts
-            ? String(localized: "Select an active mount in the sidebar to adopt it without interrupting its connection, or click Add Share to configure one manually.")
-            : String(localized: "Configured SMB, FTP, NFS, and WebDAV shares are kept mounted automatically across drops, sleep/wake cycles, and network switches.")
-        let subtitle = AppKitUI.makeLabel(subtitleText, color: .secondaryLabelColor)
-        subtitle.alignment = .center
-
         let addButton = NSButton(
             title: String(localized: "Add Share"),
             target: self,
@@ -1181,21 +1161,23 @@ private final class EmptyShareDetailViewController: NSViewController {
         )
         addButton.bezelStyle = .rounded
         addButton.keyEquivalent = "\r"
-        addButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView(views: [icon, title, subtitle, addButton])
-        stack.orientation = .vertical
-        stack.alignment = .centerX
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        root.addSubview(stack)
+        let empty = EmptyStateView(
+            symbolName: "externaldrive.badge.plus",
+            title: String(localized: "Select or Add a Network Share"),
+            subtitle: hasAdoptableMounts
+                ? String(localized: "Select an active mount in the sidebar to adopt it without interrupting its connection, or click Add Share to configure one manually.")
+                : String(localized: "Configured SMB, FTP, NFS, and WebDAV shares are kept mounted automatically across drops, sleep/wake cycles, and network switches."),
+            action: addButton
+        )
+        let root = NSView()
+        root.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(empty)
         NSLayoutConstraint.activate([
-            subtitle.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
-            stack.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: root.centerYAnchor),
-            stack.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 20),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20)
+            empty.topAnchor.constraint(equalTo: root.topAnchor),
+            empty.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            empty.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            empty.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
 
         self.view = root

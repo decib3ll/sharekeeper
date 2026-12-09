@@ -134,7 +134,24 @@ private final class MenuBarPopoverViewController: NSViewController {
     private let mountAllSpinner = NSProgressIndicator()
 
     private let contentContainer = NSView()
-    private let emptyStateView = NSView()
+    private lazy var emptyStateView: EmptyStateView = {
+        let openSettingsButton = NSButton(
+            title: String(localized: "Open Settings…"),
+            target: self,
+            action: #selector(openSettingsClicked)
+        )
+        openSettingsButton.controlSize = .small
+        openSettingsButton.bezelStyle = .rounded
+        openSettingsButton.keyEquivalent = "\r"
+        return EmptyStateView(
+            symbolName: "externaldrive.badge.plus",
+            iconPointSize: 22,
+            title: String(localized: "No Network Shares Configured"),
+            titleFont: Design.Typography.font(for: .callout, weight: .medium),
+            subtitle: String(localized: "Open Settings to add SMB, FTP, NFS, or WebDAV shares."),
+            action: openSettingsButton
+        )
+    }()
     private let scrollView = NSScrollView()
     private let sharesStack = NSStackView()
     private var shareRowViews: [MenuBarShareRowView] = []
@@ -231,7 +248,7 @@ private final class MenuBarPopoverViewController: NSViewController {
 
         mountAllButton.controlSize = .small
         mountAllButton.bezelStyle = .rounded
-        mountAllButton.image = AppKitUI.makeSymbol(named: "arrow.triangle.2.circlepath", pointSize: 11)
+        mountAllButton.image = AppKitUI.makeSymbol(named: "arrow.triangle.2.circlepath", pointSize: Design.Icon.caption)
         mountAllButton.imagePosition = .imageLeading
         mountAllButton.target = self
         mountAllButton.action = #selector(mountAllClicked)
@@ -265,50 +282,6 @@ private final class MenuBarPopoverViewController: NSViewController {
 
     private func setupContentSection() {
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
-
-        // Empty state
-        emptyStateView.translatesAutoresizingMaskIntoConstraints = false
-        let emptyIcon = NSImageView()
-        emptyIcon.image = AppKitUI.makeSymbol(named: "externaldrive.badge.plus", pointSize: 22)
-        emptyIcon.contentTintColor = .secondaryLabelColor
-        emptyIcon.translatesAutoresizingMaskIntoConstraints = false
-
-        let emptyTitle = AppKitUI.makeLabel(
-            String(localized: "No Network Shares Configured"),
-            font: Design.Typography.font(for: .callout, weight: .medium),
-            singleLine: true
-        )
-        let emptySubtitle = AppKitUI.makeLabel(
-            String(localized: "Open Settings to add SMB, FTP, NFS, or WebDAV shares."),
-            font: Design.Typography.secondary,
-            color: .secondaryLabelColor
-        )
-        emptySubtitle.alignment = .center
-
-        let openSettingsButton = NSButton(
-            title: String(localized: "Open Settings..."),
-            target: self,
-            action: #selector(openSettingsClicked)
-        )
-        openSettingsButton.controlSize = .small
-        openSettingsButton.bezelStyle = .rounded
-        openSettingsButton.keyEquivalent = "\r"
-        openSettingsButton.translatesAutoresizingMaskIntoConstraints = false
-
-        let emptyStack = NSStackView(views: [emptyIcon, emptyTitle, emptySubtitle, openSettingsButton])
-        emptyStack.orientation = .vertical
-        emptyStack.alignment = .centerX
-        emptyStack.spacing = 8
-        emptyStack.setCustomSpacing(10, after: emptySubtitle)
-        emptyStack.translatesAutoresizingMaskIntoConstraints = false
-
-        emptyStateView.addSubview(emptyStack)
-        NSLayoutConstraint.activate([
-            emptyStack.topAnchor.constraint(equalTo: emptyStateView.topAnchor, constant: 18),
-            emptyStack.bottomAnchor.constraint(equalTo: emptyStateView.bottomAnchor, constant: -18),
-            emptyStack.leadingAnchor.constraint(equalTo: emptyStateView.leadingAnchor, constant: 16),
-            emptyStack.trailingAnchor.constraint(equalTo: emptyStateView.trailingAnchor, constant: -16)
-        ])
 
         // Share list scroll view
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -346,11 +319,11 @@ private final class MenuBarPopoverViewController: NSViewController {
         footer.translatesAutoresizingMaskIntoConstraints = false
 
         let settingsButton = NSButton(
-            title: String(localized: "Settings..."),
+            title: String(localized: "Settings…"),
             target: self,
             action: #selector(openSettingsClicked)
         )
-        settingsButton.image = AppKitUI.makeSymbol(named: "gearshape", pointSize: 12)
+        settingsButton.image = AppKitUI.makeSymbol(named: "gearshape", pointSize: Design.Icon.caption)
         settingsButton.imagePosition = .imageLeading
         settingsButton.isBordered = false
         settingsButton.keyEquivalent = ","
@@ -640,8 +613,8 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         let indicatorContainer = NSView()
         indicatorContainer.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            indicatorContainer.widthAnchor.constraint(equalToConstant: 14),
-            indicatorContainer.heightAnchor.constraint(equalToConstant: 14)
+            indicatorContainer.widthAnchor.constraint(equalToConstant: Design.Icon.frameRow),
+            indicatorContainer.heightAnchor.constraint(equalToConstant: Design.Icon.frameRow)
         ])
 
         if status.isConnecting {
@@ -657,7 +630,7 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
             ])
         } else {
             let imageView = NSImageView()
-            imageView.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: 13)
+            imageView.image = AppKitUI.makeSymbolImage(named: presentation.symbolName, pointSize: Design.Icon.row)
             imageView.contentTintColor = presentation.iconTint
             imageView.translatesAutoresizingMaskIntoConstraints = false
             imageView.setAccessibilityHidden(true)
@@ -706,7 +679,7 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         let pauseButton = NSButton(
             image: AppKitUI.makeSymbolImage(
                 named: share.isAutoReconnectPaused ? "play.fill" : "pause.fill",
-                pointSize: 10.5
+                pointSize: Design.Icon.badge
             ) ?? NSImage(),
             target: self,
             action: #selector(pauseClicked)
@@ -726,7 +699,7 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         let toggleButton = NSButton(
             image: AppKitUI.makeSymbolImage(
                 named: status.isConnected ? "eject.fill" : "arrow.clockwise",
-                pointSize: 11
+                pointSize: Design.Icon.caption
             ) ?? NSImage(),
             target: self,
             action: #selector(toggleMountClicked)

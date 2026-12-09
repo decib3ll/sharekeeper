@@ -117,7 +117,7 @@ final class NotificationSettingsViewController: NSViewController {
 
         let warningContainer = NSView()
         let icon = NSImageView()
-        icon.image = AppKitUI.makeSymbolImage(named: "bell.slash", pointSize: 12)
+        icon.image = AppKitUI.makeSymbolImage(named: "bell.slash", pointSize: Design.Icon.caption)
         icon.contentTintColor = .statusWarning
         icon.translatesAutoresizingMaskIntoConstraints = false
 

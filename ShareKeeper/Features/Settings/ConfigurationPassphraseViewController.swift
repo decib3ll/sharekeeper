@@ -77,7 +77,7 @@ final class ConfigurationPassphraseViewController: NSViewController, NSTextField
         passphraseField.placeholderString = String(localized: "Passphrase")
         passphraseField.delegate = self
         passphraseField.setAccessibilityLabel(String(localized: "Import decryption passphrase"))
-        passphraseField.widthAnchor.constraint(equalToConstant: 260).isActive = true
+        passphraseField.widthAnchor.constraint(equalToConstant: Design.FieldWidth.passphrase).isActive = true
         section.addLabeledRow(title: String(localized: "Passphrase"), control: passphraseField)
 
         errorLabel.isHidden = true
@@ -144,7 +144,7 @@ final class ConfigurationPassphraseViewController: NSViewController, NSTextField
 
         root.addSubview(stack)
         NSLayoutConstraint.activate([
-            root.widthAnchor.constraint(equalToConstant: 490),
+            root.widthAnchor.constraint(equalToConstant: Design.FieldWidth.sheet),
             stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),

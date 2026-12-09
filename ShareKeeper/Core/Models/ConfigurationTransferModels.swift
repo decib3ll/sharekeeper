@@ -699,7 +699,7 @@ nonisolated struct ConfigurationImportPreview: Equatable, Sendable, CustomString
         let sharesParsedStatus: ConfigurationMigrationChecklistItem.Status = items.isEmpty ? .warning : .passed
         let sharesParsedDetail = items.isEmpty
             ? String(localized: "No shares found in this file.")
-            : String(localized: "\(items.count) share(s) found (\(includedItems.count) selected).")
+            : String(localized: "\(items.count) shares found (\(includedItems.count) selected).")
 
         let destinationsStatus: ConfigurationMigrationChecklistItem.Status
         let destinationsDetail: String?
@@ -708,10 +708,10 @@ nonisolated struct ConfigurationImportPreview: Equatable, Sendable, CustomString
             destinationsDetail = String(localized: "All share protocols, hosts, ports, and paths are valid.")
         } else if includedItems.isEmpty && importedPreferences == nil {
             destinationsStatus = .failed
-            destinationsDetail = String(localized: "\(invalidItems.count) share(s) have invalid settings and cannot be imported.")
+            destinationsDetail = String(localized: "\(invalidItems.count) shares have invalid settings and cannot be imported.")
         } else {
             destinationsStatus = .warning
-            destinationsDetail = String(localized: "\(invalidItems.count) invalid share(s) disabled and excluded.")
+            destinationsDetail = String(localized: "\(invalidItems.count) invalid shares disabled and excluded.")
         }
 
         let hasConflictErrors = items.contains {
@@ -726,10 +726,10 @@ nonisolated struct ConfigurationImportPreview: Equatable, Sendable, CustomString
             duplicatesDetail = String(localized: "Resolve duplicate destinations before importing.")
         } else if replaceCount > 0 {
             duplicatesStatus = .warning
-            duplicatesDetail = String(localized: "\(replaceCount) existing share(s) will be replaced; \(skippedConflictsCount) conflict(s) skipped.")
+            duplicatesDetail = String(localized: "\(replaceCount) existing shares will be replaced; \(skippedConflictsCount) conflicts skipped.")
         } else if skippedConflictsCount > 0 {
             duplicatesStatus = .passed
-            duplicatesDetail = String(localized: "\(skippedConflictsCount) matching existing share(s) will be skipped.")
+            duplicatesDetail = String(localized: "\(skippedConflictsCount) matching existing shares will be skipped.")
         } else {
             duplicatesStatus = .passed
             duplicatesDetail = String(localized: "No destination conflicts detected.")
@@ -739,10 +739,10 @@ nonisolated struct ConfigurationImportPreview: Equatable, Sendable, CustomString
         let credentialsDetail: String?
         if !unresolvedCredentialItems.isEmpty {
             credentialsStatus = .failed
-            credentialsDetail = String(localized: "\(unresolvedCredentialItems.count) share(s) still require a password or explicit skip.")
+            credentialsDetail = String(localized: "\(unresolvedCredentialItems.count) shares still require a password or explicit skip.")
         } else if !skippedCredentialItems.isEmpty || skippedEncryptedCredentials {
             credentialsStatus = .warning
-            credentialsDetail = String(localized: "\(skippedCredentialItems.count) share(s) will be imported without a saved password.")
+            credentialsDetail = String(localized: "\(skippedCredentialItems.count) shares will be imported without a saved password.")
         } else {
             credentialsStatus = .passed
             credentialsDetail = String(localized: "All required credentials are resolved.")
@@ -776,7 +776,7 @@ nonisolated struct ConfigurationImportPreview: Equatable, Sendable, CustomString
             readyDetail = String(localized: "Select at least one share or preference to import.")
         } else if !warnings.isEmpty {
             readyStatus = .warning
-            readyDetail = String(localized: "Ready to import with \(warnings.count) warning(s).")
+            readyDetail = String(localized: "Ready to import with \(warnings.count) warnings.")
         } else {
             readyStatus = .passed
             readyDetail = String(localized: "Ready to import.")

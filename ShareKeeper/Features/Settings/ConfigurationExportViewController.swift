@@ -346,7 +346,7 @@ final class ConfigurationExportViewController: NSViewController, NSTextFieldDele
             lines.append(String(localized: "\(summary.savedCredentialCount) shares have saved passwords in your Keychain that will be included in this export."))
         }
         if summary.missingCredentialCount > 0 {
-            lines.append(String(localized: "\(summary.missingCredentialCount) non-guest share(s) do not have a saved password and will be skipped."))
+            lines.append(String(localized: "\(summary.missingCredentialCount) non-guest shares do not have a saved password and will be skipped."))
         }
         lines.append(String(localized: "Anyone with the exported file and your passphrase can decrypt and recover these credentials."))
 

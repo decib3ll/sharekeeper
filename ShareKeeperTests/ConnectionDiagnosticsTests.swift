@@ -330,7 +330,7 @@ struct ConnectionDiagnosticsTests {
         #expect(report.contains("Host: nas.internal:445"))
         #expect(report.contains("Account: alice"))
         #expect(report.contains("Diagnostic Stage: Authentication Failed"))
-        #expect(report.contains("42 persisted event(s)"))
+        #expect(report.contains("42 persisted events"))
         #expect(report.contains("deliberately excluded"))
         #expect(report.contains("Unified Logging Subsystem: org.codeberg.bell.sharekeeper"))
         #expect(report.contains("log stream --style compact --level debug"))

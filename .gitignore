@@ -29,3 +29,6 @@ dist/
 .idea/
 .vscode/
 *.swp
+
+# Code coverage leftovers
+*.profraw

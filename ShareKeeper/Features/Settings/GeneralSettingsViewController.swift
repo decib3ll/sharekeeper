@@ -158,7 +158,7 @@ final class GeneralSettingsViewController: NSViewController {
 
         let approvalContainer = NSView()
         let icon = NSImageView()
-        icon.image = AppKitUI.makeSymbolImage(named: "exclamationmark.triangle.fill", pointSize: 12)
+        icon.image = AppKitUI.makeSymbolImage(named: "exclamationmark.triangle.fill", pointSize: Design.Icon.caption)
         icon.contentTintColor = .statusWarning
         icon.translatesAutoresizingMaskIntoConstraints = false
 
@@ -325,8 +325,8 @@ final class GeneralSettingsViewController: NSViewController {
         NSLayoutConstraint.activate([
             transferBannerIcon.leadingAnchor.constraint(equalTo: bannerContainer.leadingAnchor),
             transferBannerIcon.topAnchor.constraint(equalTo: bannerContainer.topAnchor, constant: 2),
-            transferBannerIcon.widthAnchor.constraint(equalToConstant: 14),
-            transferBannerIcon.heightAnchor.constraint(equalToConstant: 14),
+            transferBannerIcon.widthAnchor.constraint(equalToConstant: Design.Icon.frameRow),
+            transferBannerIcon.heightAnchor.constraint(equalToConstant: Design.Icon.frameRow),
 
             transferBannerLabel.leadingAnchor.constraint(equalTo: transferBannerIcon.trailingAnchor, constant: 6),
             transferBannerLabel.topAnchor.constraint(equalTo: bannerContainer.topAnchor),
@@ -463,7 +463,7 @@ final class GeneralSettingsViewController: NSViewController {
                 symbolName = "xmark.octagon.fill"
                 tintColor = .statusError
             }
-            transferBannerIcon.image = AppKitUI.makeSymbolImage(named: symbolName, pointSize: 13)
+            transferBannerIcon.image = AppKitUI.makeSymbolImage(named: symbolName, pointSize: Design.Icon.row)
             transferBannerIcon.contentTintColor = tintColor
             transferBannerLabel.stringValue = banner.text
             transferBannerLabel.textColor = tintColor
@@ -617,14 +617,14 @@ final class GeneralSettingsViewController: NSViewController {
                         if output.skippedCredentialCount > 0 {
                             self.showTransferBanner(
                                 String(
-                                    localized: "Exported \(output.shareCount) share(s) with encrypted credentials (\(output.skippedCredentialCount) share(s) without saved passwords skipped)."
+                                    localized: "Exported \(output.shareCount) shares with encrypted credentials (\(output.skippedCredentialCount) without a saved password skipped)."
                                 ),
                                 tone: .warning
                             )
                         } else {
                             self.showTransferBanner(
                                 String(
-                                    localized: "Exported \(output.shareCount) share(s) with encrypted credentials."
+                                    localized: "Exported \(output.shareCount) shares with encrypted credentials."
                                 ),
                                 tone: .success
                             )
@@ -632,7 +632,7 @@ final class GeneralSettingsViewController: NSViewController {
                     } else {
                         self.showTransferBanner(
                             String(
-                                localized: "Exported \(output.shareCount) share(s) (credentials excluded)."
+                                localized: "Exported \(output.shareCount) shares (credentials excluded)."
                             ),
                             tone: .success
                         )

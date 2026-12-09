@@ -146,7 +146,7 @@ actor MountEngine {
             message: String(localized: "ShareKeeper started."),
             category: .system
         )
-        AppLog.lifecycle.notice("ShareKeeper engine started with \(self.shares.count, privacy: .public) share(s).")
+        AppLog.lifecycle.notice("ShareKeeper engine started with \(self.shares.count, privacy: .public) shares.")
 
         guard lifecycleState == .running else { return }
         observeWorkspaceNotifications()

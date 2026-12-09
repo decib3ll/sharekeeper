@@ -81,6 +81,7 @@ enum Design {
         static let caption: CGFloat = 12
         static let row: CGFloat = 13
         static let title: CGFloat = 15
+        static let hero: CGFloat = 32
         static let frameSmall: CGFloat = 12
         static let frameInline: CGFloat = 13
         static let frameRow: CGFloat = 14
