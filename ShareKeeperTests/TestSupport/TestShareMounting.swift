@@ -22,6 +22,7 @@ nonisolated final class TestShareMounting: ShareMounting, @unchecked Sendable {
         var mountedPointsOnMount: [URL] = []
         var perPathResults: [String: (status: Int32, mountPoints: [URL])] = [:]
         var unmountSucceeds = true
+        var discoveryCallCount = 0
     }
 
     private let lock = OSAllocatedUnfairLock(initialState: State())
@@ -83,8 +84,15 @@ nonisolated final class TestShareMounting: ShareMounting, @unchecked Sendable {
         lock.withLock { $0.unmountCalls.count }
     }
 
+    func discoveryCallCount() -> Int {
+        lock.withLock { $0.discoveryCallCount }
+    }
+
     nonisolated func discoverMountedNetworkVolumes() async -> [MountedVolumeInfo] {
-        lock.withLock { $0.volumes }
+        lock.withLock { state in
+            state.discoveryCallCount += 1
+            return state.volumes
+        }
     }
 
     nonisolated func matchingVolume(

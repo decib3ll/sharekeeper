@@ -168,6 +168,20 @@ struct ConnectionDiagnosticsTests {
         )
         #expect(conflict.stage == .mountConflict)
         #expect(conflict.statusCode == EEXIST)
+
+        for cancelCode in [ECANCELED, NetFSStatus.userCanceled] {
+            let cancelled = DiagnosticClassifier.classifyNetFSFailure(
+                status: cancelCode,
+                isGuest: false,
+                formattedMessage: mounter.formatMountError(cancelCode, isGuest: false),
+                share: share,
+                targetPath: "Media"
+            )
+            #expect(cancelled.stage == .cancelled)
+            #expect(cancelled.statusCode == cancelCode)
+            #expect(cancelled.isTransient == false)
+            #expect(!cancelled.nextStep.isEmpty)
+        }
     }
 
     @Test func clearsDiagnosticOnSuccessfulMountAndManualUnmountAndAvoidsWatchdogDuplicates() async throws {
@@ -318,6 +332,8 @@ struct ConnectionDiagnosticsTests {
         #expect(report.contains("Diagnostic Stage: Authentication Failed"))
         #expect(report.contains("42 persisted event(s)"))
         #expect(report.contains("deliberately excluded"))
+        #expect(report.contains("Unified Logging Subsystem: org.codeberg.bell.sharekeeper"))
+        #expect(report.contains("log stream --style compact --level debug"))
 
         // Secrets must never appear anywhere in the report
         #expect(!report.contains("SuperSecretPassword123"))

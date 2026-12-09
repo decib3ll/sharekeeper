@@ -124,7 +124,7 @@ extension MountEngine {
     ) async -> Result<ConfigurationImportPreview, ConfigurationTransferError> {
         await loadInitialStateIfNeeded()
         let authStatus = await notificationManager.authorizationStatus()
-        let currentSSID = networkMonitor.currentWiFiSSID()
+        let currentSSID = await networkMonitor.currentWiFiSSID()
 
         do {
             let result = try await transferProcessor.buildImportPreview(
@@ -564,7 +564,7 @@ extension MountEngine {
             appliedPreferences = true
             // Do not prompt for notification authorization as an import side effect.
             await notificationManager.updatePreferences(newPreferences.notifications)
-            if hasStarted && intervalChanged {
+            if lifecycleState == .running, intervalChanged {
                 restartWatchdogTimer()
             }
             if newPreferences.notifications.isEnabled {

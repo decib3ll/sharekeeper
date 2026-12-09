@@ -3,7 +3,6 @@ import AppKit
 /// Compact protocol pill shared by the menu bar, share list, and log rows.
 final class ProtocolBadgeView: NSView {
     private let textField = NSTextField(labelWithString: "")
-    private var accessibilityTask: Task<Void, Never>?
 
     /// Set to `true` when hosted inside an emphasized (selected) table row so the pill
     /// maintains accessible contrast over the selection highlight.
@@ -37,10 +36,6 @@ final class ProtocolBadgeView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    deinit {
-        accessibilityTask?.cancel()
-    }
-
     override var wantsUpdateLayer: Bool { true }
 
     override var firstBaselineOffsetFromTop: CGFloat {
@@ -56,13 +51,7 @@ final class ProtocolBadgeView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
 
-        let baseFont = NSFont.systemFont(ofSize: 9, weight: .semibold)
-        if let descriptor = baseFont.fontDescriptor.withDesign(.rounded),
-           let roundedFont = NSFont(descriptor: descriptor, size: 9) {
-            textField.font = roundedFont
-        } else {
-            textField.font = baseFont
-        }
+        textField.font = Design.Typography.badge
         textField.translatesAutoresizingMaskIntoConstraints = false
         textField.setContentHuggingPriority(.required, for: .horizontal)
         textField.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -77,16 +66,8 @@ final class ProtocolBadgeView: NSView {
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        accessibilityTask = Task { [weak self] in
-            let notifications = NSWorkspace.shared.notificationCenter.notifications(
-                named: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
-            )
-            for await _ in notifications {
-                guard !Task.isCancelled, let self else { break }
-                self.updateTextColor()
-                self.needsDisplay = true
-            }
-        }
+        // Contrast changes are observed centrally by `AccessibilityDisplay`; `updateLayer`
+        // reads it through `AppKitUI.isHighContrast`, so AppKit redraws this badge on change.
         updateTextColor()
     }
 
@@ -101,7 +82,7 @@ final class ProtocolBadgeView: NSView {
             guard let layer else { return }
             let isHighContrast = AppKitUI.isHighContrast(for: effectiveAppearance)
             layer.cornerCurve = .continuous
-            layer.cornerRadius = 6
+            layer.cornerRadius = Design.Radius.badge
 
             if isEmphasized {
                 layer.backgroundColor = NSColor.alternateSelectedControlTextColor
@@ -132,6 +113,10 @@ final class ProtocolBadgeView: NSView {
 
     func configure(label: String, accessibilityLabel: String? = nil) {
         textField.stringValue = label
+        // The badge is one spoken element: the decorative pill text must not double-announce.
+        textField.setAccessibilityElement(false)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.staticText)
         setAccessibilityLabel(accessibilityLabel ?? label)
     }
 }

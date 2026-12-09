@@ -46,6 +46,11 @@ nonisolated enum DiagnosticReportBuilder {
             + "up to \(retentionPolicy.maxRotatedFiles) rotated files, \(retentionPolicy.maxAgeDays) days)"
         )
         lines.append("Privacy Notice: Passwords, passphrases, Keychain secrets, and URL userinfo are deliberately excluded.")
+        lines.append("Unified Logging Subsystem: \(AppLog.subsystem)")
+        lines.append(
+            "Live Unified Logs: log stream --style compact --level debug "
+            + "--predicate 'subsystem == \"\(AppLog.subsystem)\"'"
+        )
         lines.append("")
 
         let sharesToDescribe: [ShareConfig]

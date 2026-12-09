@@ -60,7 +60,7 @@ nonisolated struct MountedVolumeInfo: Equatable, Hashable, Sendable {
     }
 }
 
-/// Result returned by a single `NetFSMountURLSync` invocation.
+/// Result returned by a single `NetFSMountURLAsync` mount attempt.
 nonisolated struct MountAttemptOutcome: Sendable {
     let status: Int32
     let mountPoints: [URL]

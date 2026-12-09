@@ -27,8 +27,8 @@ nonisolated struct EngineTestHarness {
     }
 
     @MainActor
-    func makeViewModel() -> AppViewModel {
-        AppViewModel(engine: engine)
+    func makeViewModel(volumeMonitor: (any VolumeObserving)? = nil) -> AppViewModel {
+        AppViewModel(engine: engine, volumeMonitor: volumeMonitor)
     }
 
     func cleanup() {

@@ -4,13 +4,12 @@ import Foundation
 extension MountEngine {
     // MARK: - Credentials
 
-    func loadPassword(for shareID: UUID) -> CredentialLoadResult {
-        do {
-            return CredentialLoadResult(
-                password: try keychain.loadPassword(for: shareID) ?? "",
-                errorMessage: nil
-            )
-        } catch {
+    func loadPassword(for shareID: UUID) async -> CredentialLoadResult {
+        // Read off the actor so a Keychain approval prompt never freezes the UI's snapshot feed.
+        switch await keychain.loadedPassword(for: shareID) {
+        case let .success(password):
+            return CredentialLoadResult(password: password ?? "", errorMessage: nil)
+        case let .failure(error):
             appendLog(
                 shareName: String(localized: "Keychain"),
                 level: .error,
@@ -465,7 +464,7 @@ extension MountEngine {
         }
 
         if let requiredSSID = share.trimmedWiFiSSID {
-            let currentSSID = networkMonitor.currentWiFiSSID()
+            let currentSSID = await networkMonitor.currentWiFiSSID()
             if currentSSID != requiredSSID {
                 let currentText = currentSSID ?? String(localized: "Unavailable / Different Network")
                 return ConnectionTestResult(
@@ -545,6 +544,11 @@ extension MountEngine {
                 password: secret,
                 isGuest: share.isGuestOrAnonymous
             )
+
+            if NetFSStatus.isCancellation(outcome.status) {
+                failureMessage = String(localized: "Connection test was canceled.")
+                break
+            }
 
             if outcome.status == 0 {
                 for tempMount in outcome.mountPoints {

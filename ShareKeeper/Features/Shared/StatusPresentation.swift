@@ -185,7 +185,7 @@ struct ShareStatusPresentation {
 
     private static func iconTint(for stage: ConnectionFailureStage, fallback: NSColor) -> NSColor {
         switch stage {
-        case .paused:
+        case .paused, .cancelled:
             return .secondaryLabelColor
         case .wifiFilter, .dnsResolution, .localNetwork, .hostReachability, .mountConflict:
             return .statusWarning
@@ -196,7 +196,7 @@ struct ShareStatusPresentation {
 
     private static func labelTint(for stage: ConnectionFailureStage, fallback: NSColor) -> NSColor {
         switch stage {
-        case .paused:
+        case .paused, .cancelled:
             return .secondaryLabelColor
         case .wifiFilter, .dnsResolution, .localNetwork, .hostReachability, .mountConflict:
             return .statusWarning

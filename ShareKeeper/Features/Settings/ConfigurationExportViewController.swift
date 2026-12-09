@@ -19,7 +19,7 @@ final class ConfigurationExportViewController: NSViewController, NSTextFieldDele
     private var validationRow: NSView?
     private let validationLabel = AppKitUI.makeLabel(
         "",
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        font: Design.Typography.secondary,
         color: .statusError
     )
 
@@ -66,12 +66,12 @@ final class ConfigurationExportViewController: NSViewController, NSTextFieldDele
 
         let titleLabel = AppKitUI.makeLabel(
             String(localized: "Export Configuration"),
-            font: .systemFont(ofSize: 15, weight: .semibold),
+            font: Design.Typography.title,
             singleLine: true
         )
         let subtitleLabel = AppKitUI.makeLabel(
             String(localized: "Export share definitions and preferences as JSON to transfer to another Mac."),
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .secondaryLabelColor
         )
 
@@ -131,7 +131,7 @@ final class ConfigurationExportViewController: NSViewController, NSTextFieldDele
 
         let caption = AppKitUI.makeLabel(
             String(localized: "Credentials are excluded by default. Encrypted exports protect passwords with AES-256-GCM, and are only as safe as your passphrase."),
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .secondaryLabelColor
         )
         section.addRow(caption)
@@ -144,7 +144,7 @@ final class ConfigurationExportViewController: NSViewController, NSTextFieldDele
 
         let warning = AppKitUI.makeLabel(
             String(localized: "Anyone who obtains the exported file and this passphrase can decrypt and recover your saved passwords. Minimum 12 characters."),
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .statusWarning
         )
         section.addRow(warning)

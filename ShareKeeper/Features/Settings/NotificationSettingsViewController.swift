@@ -4,7 +4,7 @@ import AppKit
 @MainActor
 final class NotificationSettingsViewController: NSViewController {
     private let viewModel: AppViewModel
-    private var observerID: UUID?
+    private var tracker: ObservationTracker?
     private var activeObservationTask: Task<Void, Never>?
 
     private var authorizationStatus: NotificationAuthorizationStatus = .notDetermined
@@ -31,12 +31,7 @@ final class NotificationSettingsViewController: NSViewController {
 
     deinit {
         activeObservationTask?.cancel()
-        if let observerID {
-            let vm = viewModel
-            Task { @MainActor in
-                vm.removeObserver(observerID)
-            }
-        }
+        tracker?.cancel()
     }
 
     override func loadView() {
@@ -72,7 +67,7 @@ final class NotificationSettingsViewController: NSViewController {
         noteSection.addRow(
             AppKitUI.makeLabel(
                 String(localized: "Duplicate alerts for the same share and event type are automatically throttled (5-minute cooldown) so flapping networks never flood Notification Center."),
-                font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+                font: Design.Typography.secondary,
                 color: .secondaryLabelColor
             )
         )
@@ -91,13 +86,14 @@ final class NotificationSettingsViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         render()
-        observerID = viewModel.addObserver { [weak self] in
-            self?.render()
-        }
     }
 
     override func viewWillAppear() {
         super.viewWillAppear()
+        startTrackingModelChanges(in: &tracker, viewModel: viewModel) { [weak self] in
+            self?.render()
+        }
+        render()
         Task { [weak self] in
             await self?.refreshAuthorizationWarning()
         }
@@ -106,6 +102,7 @@ final class NotificationSettingsViewController: NSViewController {
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        stopTrackingModelChanges(in: &tracker)
         activeObservationTask?.cancel()
         activeObservationTask = nil
     }
@@ -126,7 +123,7 @@ final class NotificationSettingsViewController: NSViewController {
 
         let warningLabel = AppKitUI.makeLabel(
             String(localized: "Notifications are not authorized in macOS System Settings."),
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .statusWarning
         )
 
@@ -203,12 +200,8 @@ final class NotificationSettingsViewController: NSViewController {
     }
 
     private func startAppActivationObservation() {
-        guard activeObservationTask == nil else { return }
-        activeObservationTask = Task { [weak self] in
-            for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification) {
-                guard !Task.isCancelled, let self else { break }
-                await self.refreshAuthorizationWarning()
-            }
+        startTrackingAppActivation(in: &activeObservationTask) { [weak self] in
+            await self?.refreshAuthorizationWarning()
         }
     }
 

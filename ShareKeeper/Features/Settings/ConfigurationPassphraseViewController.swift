@@ -15,7 +15,7 @@ final class ConfigurationPassphraseViewController: NSViewController, NSTextField
     private let passphraseField = NSSecureTextField()
     private let errorLabel = AppKitUI.makeLabel(
         "",
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        font: Design.Typography.secondary,
         color: .statusError
     )
     private let spinner = NSProgressIndicator()
@@ -64,12 +64,12 @@ final class ConfigurationPassphraseViewController: NSViewController, NSTextField
 
         let titleLabel = AppKitUI.makeLabel(
             String(localized: "Enter Export Passphrase"),
-            font: .systemFont(ofSize: 15, weight: .semibold),
+            font: Design.Typography.title,
             singleLine: true
         )
         let subtitleLabel = AppKitUI.makeLabel(
             String(localized: "This configuration file contains encrypted credentials. Enter the passphrase used when exporting it, or continue without decrypting credentials."),
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .secondaryLabelColor
         )
 

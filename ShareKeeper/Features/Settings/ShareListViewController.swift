@@ -11,8 +11,7 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
     }
 
     private let viewModel: AppViewModel
-    private var observerID: UUID?
-    private var workspaceTask: Task<Void, Never>?
+    private var tracker: ObservationTracker?
     private var activeMountsTask: Task<Void, Never>?
 
     private var selectedShareID: UUID?
@@ -20,6 +19,8 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
     private var draftAdoption: ActiveMountCandidate?
     private var selectedIneligibleCandidate: ActiveMountCandidate?
     private var operationError: String?
+    private var hasLoadedCandidates = false
+    private var lastVolumeRevision = -1
 
     private var sidebarCandidates: [ActiveMountCandidate] = []
     private var sidebarRows: [SidebarRow] = []
@@ -41,14 +42,8 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
     }
 
     deinit {
-        workspaceTask?.cancel()
         activeMountsTask?.cancel()
-        if let observerID {
-            let vm = viewModel
-            Task { @MainActor in
-                vm.removeObserver(observerID)
-            }
-        }
+        tracker?.cancel()
     }
 
     override func viewDidLoad() {
@@ -85,35 +80,43 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
         }
         rebuildSidebarRows()
         syncUI()
-        reloadActiveMounts()
-        observeMountChanges()
-
-        observerID = viewModel.addObserver { [weak self] in
-            self?.handleSharesUpdated()
-        }
     }
 
-    private func observeMountChanges() {
-        let center = NSWorkspace.shared.notificationCenter
-        workspaceTask = Task { [weak self] in
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { [weak self] in
-                    for await _ in center.notifications(named: NSWorkspace.didMountNotification) {
-                        guard !Task.isCancelled else { break }
-                        await MainActor.run {
-                            self?.reloadActiveMounts()
-                        }
-                    }
-                }
-                group.addTask { [weak self] in
-                    for await _ in center.notifications(named: NSWorkspace.didUnmountNotification) {
-                        guard !Task.isCancelled else { break }
-                        await MainActor.run {
-                            self?.reloadActiveMounts()
-                        }
-                    }
-                }
-            }
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        startTrackingModelChanges(
+            in: &tracker,
+            viewModel: viewModel,
+            includesVolumeChanges: true
+        ) { [weak self] in
+            self?.handleModelUpdated()
+        }
+        handleModelUpdated()
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        stopTrackingModelChanges(in: &tracker)
+        activeMountsTask?.cancel()
+    }
+
+    /// Refreshes the sidebar and detail from observable state. Active mounts are rediscovered
+    /// only when the share set or the system's volumes changed, not on every log or status delta.
+    private func handleModelUpdated() {
+        let ids = viewModel.shares.map(\.id)
+        if let selectedShareID, !ids.contains(selectedShareID) {
+            self.selectedShareID = ids.first
+        } else if selectedShareID == nil && draftNewShare == nil && draftAdoption == nil && selectedIneligibleCandidate == nil {
+            self.selectedShareID = ids.first
+        }
+        rebuildSidebarRows()
+        syncUI()
+
+        let volumeRevision = viewModel.volumeRevision
+        if !hasLoadedCandidates || volumeRevision != lastVolumeRevision {
+            hasLoadedCandidates = true
+            lastVolumeRevision = volumeRevision
+            reloadActiveMounts()
         }
     }
 
@@ -154,18 +157,6 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
             self.rebuildSidebarRows()
             self.syncUI()
         }
-    }
-
-    private func handleSharesUpdated() {
-        let ids = viewModel.shares.map(\.id)
-        if let selectedShareID, !ids.contains(selectedShareID) {
-            self.selectedShareID = ids.first
-        } else if selectedShareID == nil && draftNewShare == nil && draftAdoption == nil && selectedIneligibleCandidate == nil {
-            self.selectedShareID = ids.first
-        }
-        rebuildSidebarRows()
-        syncUI()
-        reloadActiveMounts()
     }
 
     private var selectedShare: ShareConfig? {
@@ -632,7 +623,7 @@ private final class ShareSidebarViewController: NSViewController {
     private let viewModel: AppViewModel
     private let errorLabel = AppKitUI.makeLabel(
         "",
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        font: Design.Typography.secondary,
         color: .statusError
     )
 
@@ -777,7 +768,7 @@ private final class ShareSidebarViewController: NSViewController {
 private final class SidebarSectionHeaderCellView: NSTableCellView {
     private let titleLabel = AppKitUI.makeLabel(
         "",
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize - 0.5, weight: .semibold),
+        font: Design.Typography.font(for: .footnote, weight: .semibold),
         color: .secondaryLabelColor,
         singleLine: true
     )
@@ -818,7 +809,7 @@ private final class ShareSidebarCellView: NSTableCellView {
     private let badgeView = ProtocolBadgeView()
     private let summaryLabel = AppKitUI.makeLabel(
         "",
-        font: .systemFont(ofSize: 10),
+        font: Design.Typography.caption,
         color: .secondaryLabelColor,
         singleLine: true
     )
@@ -925,7 +916,7 @@ private final class AdoptCandidateSidebarCellView: NSTableCellView {
     private let badgeView = ProtocolBadgeView()
     private let summaryLabel = AppKitUI.makeLabel(
         "",
-        font: .systemFont(ofSize: 10),
+        font: Design.Typography.caption,
         color: .secondaryLabelColor,
         singleLine: true
     )
@@ -1072,7 +1063,7 @@ private final class IneligibleMountDetailViewController: NSViewController {
         let badge = ProtocolBadgeView(protocolType: candidate.detectedProtocol)
         let title = AppKitUI.makeLabel(
             candidate.displayName,
-            font: .systemFont(ofSize: NSFont.systemFontSize + 1, weight: .semibold),
+            font: Design.Typography.rowTitle,
             singleLine: true
         )
         let titleRow = NSStackView(views: [title, badge])
@@ -1173,7 +1164,7 @@ private final class EmptyShareDetailViewController: NSViewController {
 
         let title = AppKitUI.makeLabel(
             String(localized: "Select or Add a Network Share"),
-            font: .systemFont(ofSize: NSFont.systemFontSize + 1, weight: .semibold),
+            font: Design.Typography.rowTitle,
             singleLine: true
         )
 

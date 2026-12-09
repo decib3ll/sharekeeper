@@ -36,7 +36,7 @@
 | **Interface** | Menu bar status, mount/unmount actions, Finder shortcuts, optional notifications |
 | **Startup** | Launch at Login through `SMAppService`, with no helper daemon |
 | **Portability** | Versioned JSON configuration import/export, with credentials excluded by default and optional passphrase-encrypted credentials |
-| **Logs & History** | Bounded 50-entry in-memory viewer backed by persistent `0600` JSONL history on disk and versioned JSON export |
+| **Logs & History** | Searchable, filterable 50-entry event browser backed by persistent `0600` JSONL history, versioned JSON export, and a mirrored `os.Logger` stream in Unified Logging |
 
 > **Note:** macOS mounts FTP volumes as read-only. SMB server-only URLs open the macOS share picker. Ports can be set in the Port field or inline in the host (`server:8443`).
 
@@ -123,7 +123,8 @@ ShareKeeper is a menu bar app with no Dock icon (`LSUIElement`). It is hardened 
 
 The menu bar popover shows each share's status and provides **Mount All**, **Settings**, and **Quit**, plus per-share mount/unmount and open-in-Finder actions. Each share also has controls to pause or resume automatic reconnect, retry immediately, and open its retry settings. When a share is disconnected or failing, hovering over a share row in the popover or sidebar shows its diagnostic summary and recommended next step, and the share editor displays a **Connection Diagnostics** section with the stage, timestamps, retry action, and **Copy Diagnostic Report**. Right-clicking a share in the popover or in **Settings → Shares** exposes the same quick actions.
 
-**Settings → Logs** displays a live status summary and the 50 most recent events (hydrated from disk across restarts), along with **Copy Diagnostic Report**, **Export Event History…** (which writes the full retained history as a versioned JSON document), **Copy Logs**, and **Clear** (which clears both visible and persisted history after confirmation without modifying shares, preferences, or credentials).
+
+**Settings → Logs** provides a native event browser with a live health summary, text search, and level, category, and share filters. It shows the 50 most recent events (hydrated from disk across restarts) in a multi-column table alongside **Copy Diagnostic Report**, **Export Event History…** (which writes the full retained history as a versioned JSON document), **Copy Logs** (copies the currently visible rows), and **Clear** (which clears both visible and persisted history after confirmation without modifying shares, preferences, or credentials). The same events are mirrored to the macOS Unified Logging System under the `org.codeberg.bell.sharekeeper` subsystem; **Open Console** and **Copy Command** make it easy to inspect the live stream with `log stream`.
 
 **Settings → General → Configuration** exports and imports share definitions and preferences as versioned JSON. Saved passwords are excluded by default. Encrypted credential export requires an explicit warning confirmation and a passphrase; imports validate the file first, show a migration checklist with per-share conflict and credential status, and can reuse matching Keychain items or prompt for passwords before anything is saved.
 
@@ -147,6 +148,7 @@ The menu bar popover shows each share's status and provides **Mount All**, **Set
 - Share definitions and preferences are stored in `~/Library/Application Support/ShareKeeper/` as atomically written, `0600` JSON files. Corrupt files are quarantined rather than overwritten.
 - Event history persists locally under `~/Library/Application Support/ShareKeeper/History/` in size- and age-bounded `0600` JSON Lines files, skipping corrupt lines safely without overwriting valid events.
 - Copying a diagnostic report or exporting event history is always user-initiated and automatically redacts passwords, passphrases, Keychain values, encrypted credential blobs, tokens, and URL userinfo (`user:password@host`). Reports and exports may still include configured server hosts, share paths, and usernames for support.
+- Unified Logging uses the `org.codeberg.bell.sharekeeper` subsystem. Event messages and share names are logged as private data; only stable metadata such as level, protocol, category, diagnostic stage, and status code is public. No passwords, passphrases, or Keychain values are written to `os.Logger`.
 - No telemetry, analytics, or cloud uploads. ShareKeeper only connects to servers you configure.
 - Location access is used only to read the current Wi-Fi SSID for network filters.
 
@@ -159,6 +161,9 @@ The menu bar popover shows each share's status and provides **Mount All**, **Set
 - Use **Test Connection** in the share editor to test DNS resolution, network reachability, and credentials directly.
 - Confirm the host, port, and share/export path.
 - Use **Copy Diagnostic Report** in the share editor or **Logs** tab, or **Export Event History…** in **Settings → Logs** to inspect retained mount events.
+- For live Unified Logging diagnostics, open Console.app or run:
+  `log stream --style compact --level debug --predicate 'subsystem == "org.codeberg.bell.sharekeeper"'`
+  Event messages and share names are private by default; enable private data in Console or the `log` command only when needed.
 
 </details>
 

@@ -39,21 +39,21 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
     private var optionsSection: SettingsSectionView?
     private var applyPreferencesRow: NSView?
     private let applyPreferencesCheckbox = NSButton(checkboxWithTitle: String(localized: "Apply app preferences"), target: nil, action: nil)
-    private let preferencesSummaryLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+    private let preferencesSummaryLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
     private var preferencesWarningRow: NSView?
     private let preferencesWarningLabel = AppKitUI.makeLabel(
         String(localized: "Imported preferences enable notifications, but macOS permission still requires approval in System Settings."),
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        font: Design.Typography.secondary,
         color: .statusWarning
     )
     private let replaceAllCheckbox = NSButton(checkboxWithTitle: String(localized: "Replace all existing shares"), target: nil, action: nil)
     private let replaceAllCaptionLabel = AppKitUI.makeLabel(
         String(localized: "Existing shares not included in this import will be unmounted and removed along with their saved passwords."),
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        font: Design.Typography.secondary,
         color: .secondaryLabelColor
     )
 
-    private let footerStatusLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+    private let footerStatusLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
     private let spinner = NSProgressIndicator()
     private let cancelButton = NSButton(title: String(localized: "Cancel"), target: nil, action: nil)
     private let importButton = NSButton(title: String(localized: "Import"), target: nil, action: nil)
@@ -112,12 +112,12 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
 
         let titleLabel = AppKitUI.makeLabel(
             String(localized: "Import Configuration"),
-            font: .systemFont(ofSize: 15, weight: .semibold),
+            font: Design.Typography.title,
             singleLine: true
         )
         let subtitleLabel = AppKitUI.makeLabel(
             makeHeaderSubtitle(),
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .secondaryLabelColor
         )
         headerStack.addArrangedSubview(titleLabel)
@@ -235,14 +235,14 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
 
             let title = AppKitUI.makeLabel(
                 item.title,
-                font: .systemFont(ofSize: NSFont.systemFontSize, weight: .medium),
+                font: Design.Typography.emphasizedBody,
                 singleLine: true
             )
             title.setContentHuggingPriority(.required, for: .horizontal)
 
             let detail = AppKitUI.makeLabel(
                 item.detail ?? "",
-                font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+                font: Design.Typography.secondary,
                 color: .secondaryLabelColor
             )
 
@@ -277,7 +277,7 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
             section.addRow(
                 AppKitUI.makeLabel(
                     String(localized: "No shares are included in this configuration file."),
-                    font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+                    font: Design.Typography.secondary,
                     color: .secondaryLabelColor
                 )
             )
@@ -301,20 +301,20 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
 
             let nameLabel = AppKitUI.makeLabel(
                 item.rawDisplayName,
-                font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
+                font: Design.Typography.sectionHeader,
                 singleLine: true
             )
             let badge = ProtocolBadgeView(label: item.rawProtocolLabel)
             let destinationLabel = AppKitUI.makeLabel(
                 item.rawDestinationSummary,
-                font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+                font: Design.Typography.secondary,
                 color: .secondaryLabelColor,
                 singleLine: true
             )
 
             let dispositionLabel = AppKitUI.makeLabel(
                 item.disposition.title,
-                font: .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold),
+                font: Design.Typography.secondaryEmphasized,
                 singleLine: true
             )
             dispositionLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -378,7 +378,7 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
 
             let credentialLabel = AppKitUI.makeLabel(
                 "",
-                font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+                font: Design.Typography.secondary,
                 color: .secondaryLabelColor
             )
             rowStack.addArrangedSubview(credentialLabel)
@@ -440,7 +440,7 @@ final class ConfigurationImportViewController: NSViewController, NSTextFieldDele
 
             let messageLabel = AppKitUI.makeLabel(
                 "",
-                font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+                font: Design.Typography.secondary,
                 color: .statusError
             )
             rowStack.addArrangedSubview(messageLabel)

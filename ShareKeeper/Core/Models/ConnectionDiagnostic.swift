@@ -15,6 +15,7 @@ nonisolated enum ConnectionFailureStage: String, Codable, Equatable, Hashable, C
     case mountConflict
     case paused
     case retryLimit
+    case cancelled
     case unknown
 
     var title: String {
@@ -43,6 +44,8 @@ nonisolated enum ConnectionFailureStage: String, Codable, Equatable, Hashable, C
             return String(localized: "Auto-Reconnect Paused")
         case .retryLimit:
             return String(localized: "Retry Limit Reached")
+        case .cancelled:
+            return String(localized: "Mount Canceled")
         case .unknown:
             return String(localized: "Mount Error")
         }
@@ -74,6 +77,8 @@ nonisolated enum ConnectionFailureStage: String, Codable, Equatable, Hashable, C
             return String(localized: "Paused")
         case .retryLimit:
             return String(localized: "Retry limit")
+        case .cancelled:
+            return String(localized: "Canceled")
         case .unknown:
             return String(localized: "Error")
         }
@@ -105,6 +110,8 @@ nonisolated enum ConnectionFailureStage: String, Codable, Equatable, Hashable, C
             return "pause.circle.fill"
         case .retryLimit:
             return "exclamationmark.arrow.circlepath"
+        case .cancelled:
+            return "xmark.circle"
         case .unknown:
             return "exclamationmark.triangle.fill"
         }
@@ -136,6 +143,8 @@ nonisolated enum ConnectionFailureStage: String, Codable, Equatable, Hashable, C
             return String(localized: "Automatic reconnect is paused for this share.")
         case .retryLimit:
             return String(localized: "Automatic retries stopped after reaching the configured retry limit.")
+        case .cancelled:
+            return String(localized: "The mount operation was canceled before it completed.")
         case .unknown:
             return String(localized: "Mounting failed with an unexpected NetFS error.")
         }
@@ -167,6 +176,8 @@ nonisolated enum ConnectionFailureStage: String, Codable, Equatable, Hashable, C
             return String(localized: "Resume automatic reconnect, or click Retry Now to mount manually.")
         case .retryLimit:
             return String(localized: "Click Retry Now to attempt reconnecting, or adjust the retry limit in Automatic Reconnect.")
+        case .cancelled:
+            return String(localized: "No action is needed. Try mounting again when ready.")
         case .unknown:
             return String(localized: "Copy the diagnostic report and check the server-side logs.")
         }
@@ -397,6 +408,17 @@ nonisolated enum DiagnosticClassifier {
         }
 
         switch status {
+        case ECANCELED, NetFSStatus.userCanceled:
+            return ConnectionDiagnostic(
+                shareID: share.id,
+                timestamp: now,
+                stage: .cancelled,
+                statusCode: status,
+                summary: pathPrefix + formattedMessage,
+                nextStep: ConnectionFailureStage.cancelled.defaultNextStep,
+                isTransient: false
+            )
+
         case EAUTH, -6600, -6004, -6005, -5045, -5046, Int32(errSecAuthFailed):
             let nextStep: String
             if status == -6004 || (isGuest && status == EAUTH) {

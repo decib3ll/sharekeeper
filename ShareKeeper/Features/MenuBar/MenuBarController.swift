@@ -7,7 +7,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private let viewModel: AppViewModel
     private let onOpenSettings: (UUID?) -> Void
     private let statusItem: NSStatusItem
-    private var observerID: UUID?
+    private var tracker: ObservationTracker?
     private var popover: NSPopover?
     private var lastSymbolName: String?
     private var lastAccessibilityLabel: String?
@@ -25,18 +25,14 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         }
 
         updateStatusItem()
-        observerID = viewModel.addObserver { [weak self] in
-            self?.updateStatusItem()
-        }
+        tracker = ObservationTracker(
+            read: { [weak viewModel] in _ = viewModel?.snapshot },
+            onChange: { [weak self] in self?.updateStatusItem() }
+        )
     }
 
     deinit {
-        if let observerID {
-            let vm = viewModel
-            Task { @MainActor in
-                vm.removeObserver(observerID)
-            }
-        }
+        tracker?.cancel()
     }
 
     private func updateStatusItem() {
@@ -53,7 +49,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityLabel)
             image?.isTemplate = true
             button.image = image
-            button.toolTip = accessibilityLabel
+            // No toolTip: on macOS 27.2 status-item tooltips can stick around after the
+            // pointer leaves the item. The accessibility label carries the same text.
             button.setAccessibilityLabel(accessibilityLabel)
         }
     }
@@ -105,16 +102,31 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 /// Ephemeral AppKit popover view controller built on open and released immediately on close.
 @MainActor
 private final class MenuBarPopoverViewController: NSViewController {
+    /// Value identity of everything that changes popover row *structure*. Labels that only
+    /// depend on the clock are refreshed separately so layout passes stay cheap.
+    private struct ShareRowSignature: Equatable {
+        let id: UUID
+        let displayName: String
+        let protocolType: ShareProtocol
+        let destinationKey: String
+        let status: MountStatus
+        let mountPoints: [URL]
+        let retryState: ShareRetryState?
+        let diagnosticStage: ConnectionFailureStage?
+        let isPaused: Bool
+    }
+
     private let viewModel: AppViewModel
     private let onOpenSettings: (UUID?) -> Void
     private let onDismiss: () -> Void
-    private var observerID: UUID?
+    private var tracker: ObservationTracker?
     private var countdownTask: Task<Void, Never>?
+    private var lastRowSignature: [ShareRowSignature] = []
 
     private let rootStack = NSStackView()
     private let networkSummaryLabel = AppKitUI.makeLabel(
         "",
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        font: Design.Typography.secondary,
         color: .secondaryLabelColor,
         singleLine: true
     )
@@ -146,12 +158,7 @@ private final class MenuBarPopoverViewController: NSViewController {
 
     deinit {
         countdownTask?.cancel()
-        if let observerID {
-            let vm = viewModel
-            Task { @MainActor in
-                vm.removeObserver(observerID)
-            }
-        }
+        tracker?.cancel()
     }
 
     override func loadView() {
@@ -194,9 +201,10 @@ private final class MenuBarPopoverViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         render()
-        observerID = viewModel.addObserver { [weak self] in
-            self?.render()
-        }
+        tracker = ObservationTracker(
+            read: { [weak viewModel] in _ = viewModel?.snapshot },
+            onChange: { [weak self] in self?.render() }
+        )
     }
 
     override func viewWillDisappear() {
@@ -211,7 +219,7 @@ private final class MenuBarPopoverViewController: NSViewController {
 
         let titleLabel = AppKitUI.makeLabel(
             String(localized: "ShareKeeper"),
-            font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
+            font: Design.Typography.sectionHeader,
             singleLine: true
         )
 
@@ -267,12 +275,12 @@ private final class MenuBarPopoverViewController: NSViewController {
 
         let emptyTitle = AppKitUI.makeLabel(
             String(localized: "No Network Shares Configured"),
-            font: .systemFont(ofSize: 12, weight: .medium),
+            font: Design.Typography.font(for: .callout, weight: .medium),
             singleLine: true
         )
         let emptySubtitle = AppKitUI.makeLabel(
             String(localized: "Open Settings to add SMB, FTP, NFS, or WebDAV shares."),
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .secondaryLabelColor
         )
         emptySubtitle.alignment = .center
@@ -393,6 +401,7 @@ private final class MenuBarPopoverViewController: NSViewController {
         )
 
         if isEmpty {
+            lastRowSignature = []
             shareRowViews.removeAll()
             updateCountdownTask()
             if scrollView.superview != nil {
@@ -420,7 +429,38 @@ private final class MenuBarPopoverViewController: NSViewController {
                     scrollView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor)
                 ])
             }
-            rebuildShareRows()
+
+            let signature = currentRowSignature()
+            if signature != lastRowSignature {
+                lastRowSignature = signature
+                rebuildShareRows()
+            } else {
+                refreshRowCountdownText()
+                updateCountdownTask()
+            }
+        }
+    }
+
+    private func currentRowSignature() -> [ShareRowSignature] {
+        viewModel.shares.map { share in
+            ShareRowSignature(
+                id: share.id,
+                displayName: share.effectiveDisplayName,
+                protocolType: share.protocolType,
+                destinationKey: share.destinationKey,
+                status: viewModel.status(for: share),
+                mountPoints: viewModel.mountPoints(for: share),
+                retryState: viewModel.retryState(for: share),
+                diagnosticStage: viewModel.diagnostic(for: share)?.stage,
+                isPaused: share.isAutoReconnectPaused
+            )
+        }
+    }
+
+    private func refreshRowCountdownText() {
+        let now = Date()
+        for row in shareRowViews {
+            row.refreshStatusText(now: now)
         }
     }
 
@@ -553,7 +593,7 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
 
     private let statusLabel = AppKitUI.makeLabel(
         "",
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        font: Design.Typography.secondary,
         color: .secondaryLabelColor,
         singleLine: true
     )
@@ -630,7 +670,7 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
 
         let nameLabel = AppKitUI.makeLabel(
             share.effectiveDisplayName,
-            font: .systemFont(ofSize: 12, weight: .medium),
+            font: Design.Typography.font(for: .callout, weight: .medium),
             color: .labelColor,
             singleLine: true
         )
@@ -650,6 +690,10 @@ private final class MenuBarShareRowView: ThemedSurfaceView {
         textColumn.alignment = .leading
         textColumn.spacing = 2
         textColumn.translatesAutoresizingMaskIntoConstraints = false
+        // The transparent primary button already announces "name, status"; exposing the
+        // visible labels as separate elements would make VoiceOver read every row twice.
+        nameLabel.setAccessibilityElement(false)
+        statusLabel.setAccessibilityElement(false)
 
         let primaryClickButton = NSButton(title: "", target: self, action: #selector(primaryClicked))
         primaryClickButton.isBordered = false

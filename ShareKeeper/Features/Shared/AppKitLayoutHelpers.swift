@@ -4,7 +4,7 @@ import AppKit
 enum AppKitUI {
     static func makeLabel(
         _ text: String = "",
-        font: NSFont = .systemFont(ofSize: NSFont.systemFontSize),
+        font: NSFont = Design.Typography.body,
         color: NSColor = .labelColor,
         singleLine: Bool = false
     ) -> NSTextField {
@@ -29,6 +29,33 @@ enum AppKitUI {
         return box
     }
 
+    /// Whether a view is itself a focusable control VoiceOver can announce a title for.
+    static func isInteractiveControl(_ view: NSView) -> Bool {
+        switch view {
+        case is NSTextField, is NSSwitch, is NSButton, is NSPopUpButton,
+             is NSSegmentedControl, is NSSlider, is NSStepper:
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Gives the row title to controls inside a composite row that have no accessible name of
+    /// their own (editable fields, steppers, switches). Buttons and pop-ups already carry titles
+    /// or values VoiceOver announces, and static labels are not their own controls' names.
+    static func assignTitle(_ title: String, toInteractiveDescendantsOf container: NSView) {
+        for subview in container.subviews {
+            if let field = subview as? NSTextField {
+                if field.isEditable || field is NSSecureTextField {
+                    field.setAccessibilityTitle(title)
+                }
+            } else if subview is NSStepper || subview is NSSwitch {
+                subview.setAccessibilityTitle(title)
+            }
+            assignTitle(title, toInteractiveDescendantsOf: subview)
+        }
+    }
+
     static func makeSymbolImage(
         named name: String,
         pointSize: CGFloat = 13,
@@ -40,8 +67,12 @@ enum AppKitUI {
             .withSymbolConfiguration(config)
     }
 
+    /// Whether the current appearance or the Increase Contrast option asks for a
+    /// higher-contrast rendering. `AccessibilityDisplay` is observable, so reading it from a
+    /// draw method registers that method with AppKit's automatic Observation tracking and the
+    /// view redraws when the user toggles the setting — no per-view notification observer.
     static func isHighContrast(for appearance: NSAppearance) -> Bool {
-        if NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+        if AccessibilityDisplay.shared.increasesContrast {
             return true
         }
         let match = appearance.bestMatch(from: [
@@ -67,7 +98,6 @@ class ThemedSurfaceView: NSView {
     private let cornerRadius: CGFloat
     private let standardBorderWidth: CGFloat
     private let highContrastBorderWidth: CGFloat
-    private var accessibilityTask: Task<Void, Never>?
 
     init(
         fillColor: NSColor? = nil,
@@ -87,15 +117,6 @@ class ThemedSurfaceView: NSView {
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         self.clipsToBounds = clipsToBounds
-        accessibilityTask = Task { [weak self] in
-            let notifications = NSWorkspace.shared.notificationCenter.notifications(
-                named: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification
-            )
-            for await _ in notifications {
-                guard !Task.isCancelled, let self else { break }
-                self.needsDisplay = true
-            }
-        }
     }
 
     @available(*, unavailable)
@@ -103,12 +124,10 @@ class ThemedSurfaceView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    deinit {
-        accessibilityTask?.cancel()
-    }
-
     override var wantsUpdateLayer: Bool { true }
 
+    /// Appearance changes redraw the layer. Contrast changes arrive through the central
+    /// `AccessibilityDisplay` model, which `updateLayer()` reads via `AppKitUI.isHighContrast`.
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
@@ -137,7 +156,7 @@ final class SettingsSectionView: NSView {
     private let cardView = ThemedSurfaceView(
         fillColor: .cardBackground,
         borderColor: .cardBorder,
-        cornerRadius: 10,
+        cornerRadius: Design.Radius.card,
         standardBorderWidth: 0.5,
         highContrastBorderWidth: 1,
         clipsToBounds: true
@@ -148,7 +167,7 @@ final class SettingsSectionView: NSView {
     init(title: String? = nil) {
         self.titleLabel = AppKitUI.makeLabel(
             title ?? "",
-            font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold),
+            font: Design.Typography.sectionHeader,
             color: .labelColor,
             singleLine: true
         )
@@ -183,9 +202,9 @@ final class SettingsSectionView: NSView {
             addSubview(titleLabel)
             NSLayoutConstraint.activate([
                 titleLabel.topAnchor.constraint(equalTo: topAnchor),
-                titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+                titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Design.Spacing.inset),
                 titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
-                cardView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
+                cardView.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: Design.Spacing.snug),
                 cardView.leadingAnchor.constraint(equalTo: leadingAnchor),
                 cardView.trailingAnchor.constraint(equalTo: trailingAnchor),
                 cardView.bottomAnchor.constraint(equalTo: bottomAnchor)
@@ -201,7 +220,15 @@ final class SettingsSectionView: NSView {
     }
 
     @discardableResult
-    func addRow(_ view: NSView, insets: NSEdgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 10, right: 14)) -> NSView {
+    func addRow(
+        _ view: NSView,
+        insets: NSEdgeInsets = NSEdgeInsets(
+            top: Design.Spacing.row,
+            left: Design.Spacing.gutter,
+            bottom: Design.Spacing.row,
+            right: Design.Spacing.gutter
+        )
+    ) -> NSView {
         var dividerContainer: NSView?
         if !rows.isEmpty {
             let container = NSView()
@@ -209,8 +236,8 @@ final class SettingsSectionView: NSView {
             let divider = AppKitUI.makeSeparator()
             container.addSubview(divider)
             NSLayoutConstraint.activate([
-                divider.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
-                divider.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+                divider.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: Design.Spacing.gutter),
+                divider.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -Design.Spacing.gutter),
                 divider.topAnchor.constraint(equalTo: container.topAnchor),
                 divider.bottomAnchor.constraint(equalTo: container.bottomAnchor)
             ])
@@ -264,18 +291,28 @@ final class SettingsSectionView: NSView {
         let container = NSView()
         let label = AppKitUI.makeLabel(
             title,
-            font: .systemFont(ofSize: NSFont.systemFontSize),
+            font: Design.Typography.body,
             singleLine: maxLabelWidth != nil
         )
         label.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         control.translatesAutoresizingMaskIntoConstraints = false
+
+        // VoiceOver needs the visible title associated with the control, not just adjacent
+        // on screen; switches, pop-ups, and steppers carry no title of their own.
+        label.setAccessibilityElement(false)
+        control.setAccessibilityTitleUIElement(label)
+        if !AppKitUI.isInteractiveControl(control) {
+            // Composite rows (field + stepper, field + button) expose their inner controls
+            // individually, so every unnamed interactive descendant gets the title directly.
+            AppKitUI.assignTitle(title, toInteractiveDescendantsOf: control)
+        }
 
         container.addSubview(label)
         container.addSubview(control)
 
         var constraints: [NSLayoutConstraint] = [
             label.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            control.leadingAnchor.constraint(greaterThanOrEqualTo: label.trailingAnchor, constant: 12),
+            control.leadingAnchor.constraint(greaterThanOrEqualTo: label.trailingAnchor, constant: Design.Spacing.wide),
             control.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             control.topAnchor.constraint(equalTo: container.topAnchor),
             control.bottomAnchor.constraint(equalTo: container.bottomAnchor),

@@ -1,5 +1,37 @@
 import AppKit
 import Foundation
+import os
+
+/// Where the engine sits in its start/stop lifecycle. `stop()` is authoritative: a
+/// `start()` that is still suspended loading initial state must not arm observers,
+/// timers, or reconciliation passes afterwards.
+nonisolated enum EngineLifecycleState: Equatable, Sendable {
+    /// Not running; `start()` may proceed.
+    case idle
+    /// `start()` is loading initial state.
+    case starting
+    /// Observers and timers are armed.
+    case running
+    /// `stop()` is tearing work down; `start()` must not arm anything.
+    case stopping
+}
+
+/// Snapshot of the background work `MountEngine` currently holds, for diagnostics and tests.
+nonisolated struct BackgroundTaskState: Equatable, Sendable {
+    let lifecycleState: EngineLifecycleState
+    let hasWatchdogTask: Bool
+    let hasNetworkTask: Bool
+    let workspaceObserverCount: Int
+    let subscriberCount: Int
+
+    var isFullyTornDown: Bool {
+        lifecycleState == .idle
+            && !hasWatchdogTask
+            && !hasNetworkTask
+            && workspaceObserverCount == 0
+            && subscriberCount == 0
+    }
+}
 
 /// Central resilience actor orchestrating shares, mount state, and UI snapshots.
 /// Retry policy, logging, and reconciliation serialization live in dedicated types.
@@ -27,6 +59,8 @@ actor MountEngine {
     var preferences = AppPreferences()
     var networkSummary = String(localized: "Checking network…")
     var isCheckingAll = false
+    /// Outstanding `reconcileAndMount` callers, including ones coalesced behind a pass.
+    var reconciliationPassCount = 0
     private var hasLoggedHistoryWriteWarning = false
 
     var inFlightShareIDs: Set<UUID> = []
@@ -40,20 +74,23 @@ actor MountEngine {
     /// Preview IDs issued by this engine that may still be applied.
     var activeImportPreviewIDs: Set<UUID> = []
     /// Serializes share/preference mutations so an import cannot overwrite a
-    /// concurrent edit or settings change.
+    /// concurrent edit or settings change. Waiters park in order and are handed ownership.
     var isConfigurationMutationInProgress = false
-    var configurationMutationWaiterCount = 0
+    var configurationMutationWaiters: [SignalGate] = []
 
     var hasLoadedInitialState = false
     var initialStateTask: Task<Void, Never>?
-    var hasStarted = false
-    var lastNetworkSnapshot: NetworkSnapshot?
+
+    /// Explicit engine lifecycle. `stop()` is authoritative: a `start()` that is still
+    /// suspended loading initial state must not re-arm observers or timers afterwards.
+    var lifecycleState: EngineLifecycleState = .idle
 
     var watchdogTask: Task<Void, Never>?
     var networkTask: Task<Void, Never>?
     var networkDebounceTask: Task<Void, Never>?
     var wakeGraceTask: Task<Void, Never>?
     var workspaceObserverTasks: [Task<Void, Never>] = []
+    var lastNetworkSnapshot: NetworkSnapshot?
 
     var snapshotContinuations: [UUID: AsyncStream<MountEngineSnapshot>.Continuation] = [:]
     private var lastPublishedSnapshot: MountEngineSnapshot?
@@ -93,9 +130,15 @@ actor MountEngine {
     }
 
     func start() async {
+        guard lifecycleState == .idle else { return }
+        lifecycleState = .starting
+
         await loadInitialStateIfNeeded()
-        guard !hasStarted else { return }
-        hasStarted = true
+
+        // `stop()` may have run while the initial load was suspended. Teardown wins:
+        // never arm observers, timers, or reconciliation passes after it.
+        guard lifecycleState == .starting else { return }
+        lifecycleState = .running
 
         appendLog(
             shareName: String(localized: "System"),
@@ -103,6 +146,9 @@ actor MountEngine {
             message: String(localized: "ShareKeeper started."),
             category: .system
         )
+        AppLog.lifecycle.notice("ShareKeeper engine started with \(self.shares.count, privacy: .public) share(s).")
+
+        guard lifecycleState == .running else { return }
         observeWorkspaceNotifications()
         observeNetworkChanges()
         restartWatchdogTimer()
@@ -111,6 +157,9 @@ actor MountEngine {
     }
 
     func stop() async {
+        // Set before any await so a concurrent `start()` cannot slip in and arm work.
+        lifecycleState = .stopping
+
         initialStateTask?.cancel()
         initialStateTask = nil
         watchdogTask?.cancel()
@@ -130,7 +179,6 @@ actor MountEngine {
         await retryScheduler.resetAll()
         pendingDecryptedImportCredentials.removeAll()
         activeImportPreviewIDs.removeAll()
-        hasStarted = false
 
         for continuation in snapshotContinuations.values {
             continuation.finish()
@@ -139,6 +187,25 @@ actor MountEngine {
         lastPublishedSnapshot = nil
 
         await eventHistoryStore.flush()
+        lifecycleState = .idle
+        AppLog.lifecycle.notice("ShareKeeper engine stopped.")
+    }
+
+    /// Diagnostic/test view of the background work the engine currently holds.
+    func backgroundTaskState() -> BackgroundTaskState {
+        BackgroundTaskState(
+            lifecycleState: lifecycleState,
+            hasWatchdogTask: watchdogTask != nil,
+            hasNetworkTask: networkTask != nil,
+            workspaceObserverCount: workspaceObserverTasks.count,
+            subscriberCount: snapshotContinuations.count
+        )
+    }
+
+    /// Reconciliation occupancy: every caller in flight is counted, including ones parked
+    /// behind the coalescing gate.
+    func reconciliationState() -> (isCheckingAll: Bool, passCount: Int) {
+        (isCheckingAll, reconciliationPassCount)
     }
 
     func loadInitialStateIfNeeded() async {
@@ -298,7 +365,7 @@ actor MountEngine {
             return
         }
 
-        if hasStarted {
+        if lifecycleState == .running {
             restartWatchdogTimer()
         }
         appendLog(
@@ -641,23 +708,32 @@ actor MountEngine {
     /// Acquires the configuration mutation lock. Actor reentrancy means callers
     /// must hold this across persistence awaits so concurrent edits cannot race
     /// an import or silently overwrite newer state.
+    ///
+    /// Waiters park on a FIFO queue and are handed ownership in order. Unlike a polling
+    /// loop this never spins, and a waiter can never mutate while the lock is held.
     func acquireConfigurationMutationLock() async {
-        if isConfigurationMutationInProgress {
-            configurationMutationWaiterCount += 1
-            defer { configurationMutationWaiterCount -= 1 }
-            while isConfigurationMutationInProgress {
-                try? await Task.sleep(for: .milliseconds(20))
-            }
+        if !isConfigurationMutationInProgress, configurationMutationWaiters.isEmpty {
+            isConfigurationMutationInProgress = true
+            return
         }
-        isConfigurationMutationInProgress = true
+        let gate = SignalGate()
+        configurationMutationWaiters.append(gate)
+        await gate.wait()
+        // `releaseConfigurationMutationLock()` transferred ownership here; the lock stays held.
     }
 
     func configurationMutationLockState() -> (isHeld: Bool, waiterCount: Int) {
-        (isConfigurationMutationInProgress, configurationMutationWaiterCount)
+        (isConfigurationMutationInProgress, configurationMutationWaiters.count)
     }
 
     func releaseConfigurationMutationLock() {
-        isConfigurationMutationInProgress = false
+        guard isConfigurationMutationInProgress else { return }
+        guard !configurationMutationWaiters.isEmpty else {
+            isConfigurationMutationInProgress = false
+            return
+        }
+        let next = configurationMutationWaiters.removeFirst()
+        next.signal()
     }
 
     /// Returns a user-facing error message, or `nil` on success.
@@ -794,6 +870,10 @@ actor MountEngine {
             diagnosticStage: diagnosticStage,
             statusCode: statusCode
         )
+
+        // Keep the native Unified Logging stream in lockstep with the in-app and
+        // persisted event history so support tooling sees the same events.
+        AppLog.record(entry)
 
         if let shareID {
             var summary = connectionSummaries[shareID] ?? ShareConnectionSummary()

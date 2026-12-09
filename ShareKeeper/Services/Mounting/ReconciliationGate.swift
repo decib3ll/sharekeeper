@@ -8,21 +8,30 @@ actor ReconciliationGate {
     private var hasPendingRequest = false
     private var pendingForceRetry = false
     private var pendingUserInitiated = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [SignalGate] = []
 
+    /// Runs `operation`, merging any request that arrives while a pass is in flight.
+    /// - Returns: `true` when this caller executed the work, `false` when its request was
+    ///   folded into another caller's pass or it was cancelled while waiting.
+    @discardableResult
     func run(
         forceRetry: Bool,
         userInitiated: Bool,
         operation: @Sendable @escaping (Bool, Bool) async -> Void
-    ) async {
+    ) async -> Bool {
         if isRunning {
             hasPendingRequest = true
             pendingForceRetry = pendingForceRetry || forceRetry
             pendingUserInitiated = pendingUserInitiated || userInitiated
-            await withCheckedContinuation { continuation in
-                waiters.append(continuation)
+            let gate = SignalGate()
+            waiters.append(gate)
+            await withTaskCancellationHandler {
+                await gate.wait()
+            } onCancel: {
+                // A cancelled caller must not stay parked until the pass owner finishes.
+                gate.cancel()
             }
-            return
+            return false
         }
 
         isRunning = true
@@ -40,8 +49,14 @@ actor ReconciliationGate {
         isRunning = false
         let pendingWaiters = waiters
         waiters.removeAll()
-        for waiter in pendingWaiters {
-            waiter.resume()
+        for gate in pendingWaiters {
+            gate.signal()
         }
+        return true
+    }
+
+    /// Current gate occupancy, for diagnostics and tests.
+    func state() -> (isRunning: Bool, waiterCount: Int, hasPendingRequest: Bool) {
+        (isRunning, waiters.count, hasPendingRequest)
     }
 }

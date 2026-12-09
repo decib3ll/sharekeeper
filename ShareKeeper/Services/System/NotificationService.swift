@@ -1,4 +1,5 @@
 import Foundation
+import os
 import UserNotifications
 
 /// Optional `UNUserNotificationCenter` wrapper with per-share event throttling
@@ -28,6 +29,9 @@ actor NotificationService: NotificationManaging {
         do {
             return try await center.requestAuthorization(options: [.alert, .sound])
         } catch {
+            AppLog.notifications.error(
+                "Notification authorization request failed: \(error.localizedDescription, privacy: .private)"
+            )
             return false
         }
     }
@@ -103,6 +107,9 @@ actor NotificationService: NotificationManaging {
             }
         } catch {
             // Notification delivery failure must never disrupt mount operations.
+            AppLog.notifications.error(
+                "Could not deliver notification for \(share.effectiveDisplayName, privacy: .private): \(error.localizedDescription, privacy: .private)"
+            )
         }
     }
 

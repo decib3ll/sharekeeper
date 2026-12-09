@@ -1,7 +1,10 @@
 import Foundation
 
 /// High-level category for persisted diagnostic and connection history entries.
-nonisolated enum LogCategory: String, Codable, Hashable, Sendable {
+///
+/// The raw value is also used as the `os.Logger` category so that the in-app event
+/// list and the native Unified Logging stream share one vocabulary.
+nonisolated enum LogCategory: String, Codable, Hashable, CaseIterable, Sendable {
     case connection
     case disconnect
     case diagnostic
@@ -9,11 +12,50 @@ nonisolated enum LogCategory: String, Codable, Hashable, Sendable {
     case system
     case network
     case credentials
+
+    /// Localized, human-readable category name used by the log browser and filters.
+    var displayName: String {
+        switch self {
+        case .connection:
+            return String(localized: "Connection")
+        case .disconnect:
+            return String(localized: "Disconnect")
+        case .diagnostic:
+            return String(localized: "Diagnostic")
+        case .configuration:
+            return String(localized: "Configuration")
+        case .system:
+            return String(localized: "System")
+        case .network:
+            return String(localized: "Network")
+        case .credentials:
+            return String(localized: "Credentials")
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .connection:
+            return "cable.connector"
+        case .disconnect:
+            return "cable.connector.slash"
+        case .diagnostic:
+            return "stethoscope"
+        case .configuration:
+            return "slider.horizontal.3"
+        case .system:
+            return "gearshape"
+        case .network:
+            return "network"
+        case .credentials:
+            return "key"
+        }
+    }
 }
 
 /// Timestamped diagnostic event recorded by the mount engine.
 nonisolated struct LogEntry: Identifiable, Codable, Hashable, Sendable {
-    enum Level: String, Codable, Hashable, Sendable {
+    enum Level: String, Codable, Hashable, CaseIterable, Sendable {
         case info
         case success
         case warning
@@ -29,6 +71,20 @@ nonisolated struct LogEntry: Identifiable, Codable, Hashable, Sendable {
                 return "exclamationmark.triangle"
             case .error:
                 return "xmark.octagon"
+            }
+        }
+
+        /// Localized name used by the level filter and accessibility descriptions.
+        var displayName: String {
+            switch self {
+            case .info:
+                return String(localized: "Info")
+            case .success:
+                return String(localized: "Success")
+            case .warning:
+                return String(localized: "Warning")
+            case .error:
+                return String(localized: "Error")
             }
         }
     }

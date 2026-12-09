@@ -1,46 +1,45 @@
 import AppKit
 import Foundation
+import Observation
 
 /// `@MainActor` bridge connecting `MountEngine` snapshots and actions to AppKit controllers.
+///
+/// State lives in exactly one place: the observable `snapshot`. Everything else is a
+/// derived accessor, so a view can never read a half-updated mix of fields.
+@Observable
 @MainActor
 final class AppViewModel {
     private static let logDateFormatter = ISO8601DateFormatter()
 
-    private(set) var shares: [ShareConfig] = []
-    private(set) var statuses: [UUID: MountStatus] = [:]
-    private(set) var connectedMountPoints: [UUID: [URL]] = [:]
-    private(set) var retryStates: [UUID: ShareRetryState] = [:]
-    private(set) var diagnostics: [UUID: ConnectionDiagnostic] = [:]
-    private(set) var connectionSummaries: [UUID: ShareConnectionSummary] = [:]
-    private(set) var logs: [LogEntry] = []
-    private(set) var persistedHistoryCount = 0
-    private(set) var preferences = AppPreferences()
-    private(set) var networkSummary = String(localized: "Checking network…")
-    private(set) var isCheckingAll = false
+    /// The single source of UI truth. Written only from the engine snapshot stream.
+    private(set) var snapshot = MountEngineSnapshot.empty
 
-    private let engine: MountEngine
-    private var observationTask: Task<Void, Never>?
-    private var observers: [UUID: @MainActor () -> Void] = [:]
+    /// Bumped on every system volume mount/unmount. Panes that show live mounts (the share
+    /// list sidebar, the adoption editor) read this so they can refresh without owning their
+    /// own `NSWorkspace` observer.
+    private(set) var volumeRevision = 0
 
-    init(engine: MountEngine) {
+    @ObservationIgnored private let engine: MountEngine
+    @ObservationIgnored private let volumeMonitor: (any VolumeObserving)?
+    @ObservationIgnored private var observationTask: Task<Void, Never>?
+    @ObservationIgnored private var engineStartTask: Task<Void, Never>?
+    @ObservationIgnored private var volumeTask: Task<Void, Never>?
+
+    var shares: [ShareConfig] { snapshot.shares }
+    var statuses: [UUID: MountStatus] { snapshot.statuses }
+    var connectedMountPoints: [UUID: [URL]] { snapshot.connectedMountPoints }
+    var retryStates: [UUID: ShareRetryState] { snapshot.retryStates }
+    var diagnostics: [UUID: ConnectionDiagnostic] { snapshot.diagnostics }
+    var connectionSummaries: [UUID: ShareConnectionSummary] { snapshot.connectionSummaries }
+    var logs: [LogEntry] { snapshot.logs }
+    var persistedHistoryCount: Int { snapshot.persistedHistoryCount }
+    var preferences: AppPreferences { snapshot.preferences }
+    var networkSummary: String { snapshot.networkSummary }
+    var isCheckingAll: Bool { snapshot.isCheckingAll }
+
+    init(engine: MountEngine, volumeMonitor: (any VolumeObserving)? = nil) {
         self.engine = engine
-    }
-
-    @discardableResult
-    func addObserver(_ handler: @escaping @MainActor () -> Void) -> UUID {
-        let id = UUID()
-        observers[id] = handler
-        return id
-    }
-
-    func removeObserver(_ id: UUID) {
-        observers.removeValue(forKey: id)
-    }
-
-    private func notifyObservers() {
-        for handler in observers.values {
-            handler()
-        }
+        self.volumeMonitor = volumeMonitor
     }
 
     func status(for share: ShareConfig) -> MountStatus {
@@ -74,7 +73,9 @@ final class AppViewModel {
 
     func start() {
         startObserving()
-        Task {
+        startObservingVolumes()
+        guard engineStartTask == nil else { return }
+        engineStartTask = Task { [engine] in
             await engine.start()
         }
     }
@@ -82,8 +83,26 @@ final class AppViewModel {
     func stop() async {
         observationTask?.cancel()
         observationTask = nil
-        observers.removeAll()
+        volumeTask?.cancel()
+        volumeTask = nil
+        engineStartTask?.cancel()
+        engineStartTask = nil
         await engine.stop()
+    }
+
+    private func startObservingVolumes() {
+        guard volumeTask == nil, let volumeMonitor else { return }
+        volumeTask = Task { [weak self] in
+            for await change in volumeMonitor.volumeChanges() {
+                guard !Task.isCancelled, let self else { break }
+                self.recordVolumeChange(change)
+            }
+        }
+    }
+
+    /// Advances the revision counter that mount-aware panes observe.
+    func recordVolumeChange(_ change: VolumeChange) {
+        volumeRevision += 1
     }
 
     private func startObserving() {
@@ -92,54 +111,9 @@ final class AppViewModel {
             let stream = await engine.snapshots()
             for await snapshot in stream {
                 guard !Task.isCancelled, let self else { break }
-                var changed = false
-                if self.shares != snapshot.shares {
-                    self.shares = snapshot.shares
-                    changed = true
-                }
-                if self.statuses != snapshot.statuses {
-                    self.statuses = snapshot.statuses
-                    changed = true
-                }
-                if self.connectedMountPoints != snapshot.connectedMountPoints {
-                    self.connectedMountPoints = snapshot.connectedMountPoints
-                    changed = true
-                }
-                if self.retryStates != snapshot.retryStates {
-                    self.retryStates = snapshot.retryStates
-                    changed = true
-                }
-                if self.diagnostics != snapshot.diagnostics {
-                    self.diagnostics = snapshot.diagnostics
-                    changed = true
-                }
-                if self.connectionSummaries != snapshot.connectionSummaries {
-                    self.connectionSummaries = snapshot.connectionSummaries
-                    changed = true
-                }
-                if self.logs != snapshot.logs {
-                    self.logs = snapshot.logs
-                    changed = true
-                }
-                if self.persistedHistoryCount != snapshot.persistedHistoryCount {
-                    self.persistedHistoryCount = snapshot.persistedHistoryCount
-                    changed = true
-                }
-                if self.preferences != snapshot.preferences {
-                    self.preferences = snapshot.preferences
-                    changed = true
-                }
-                if self.networkSummary != snapshot.networkSummary {
-                    self.networkSummary = snapshot.networkSummary
-                    changed = true
-                }
-                if self.isCheckingAll != snapshot.isCheckingAll {
-                    self.isCheckingAll = snapshot.isCheckingAll
-                    changed = true
-                }
-                if changed {
-                    self.notifyObservers()
-                }
+                // The engine already coalesces identical snapshots, so every value here
+                // is a real delta. One assignment wakes every Observation consumer.
+                self.snapshot = snapshot
             }
         }
     }
@@ -253,21 +227,7 @@ final class AppViewModel {
         await engine.flushEventHistory()
     }
 
-    var currentSnapshot: MountEngineSnapshot {
-        MountEngineSnapshot(
-            shares: shares,
-            statuses: statuses,
-            connectedMountPoints: connectedMountPoints,
-            retryStates: retryStates,
-            diagnostics: diagnostics,
-            connectionSummaries: connectionSummaries,
-            logs: logs,
-            persistedHistoryCount: persistedHistoryCount,
-            preferences: preferences,
-            networkSummary: networkSummary,
-            isCheckingAll: isCheckingAll
-        )
-    }
+    var currentSnapshot: MountEngineSnapshot { snapshot }
 
     func diagnosticReport(forShareID shareID: UUID? = nil) -> String {
         DiagnosticReportBuilder.buildReport(
@@ -334,7 +294,11 @@ final class AppViewModel {
     }
 
     func formattedLogsText() -> String {
-        logs.map { entry in
+        formattedLogsText(for: logs)
+    }
+
+    func formattedLogsText(for entries: [LogEntry]) -> String {
+        entries.map { entry in
             let proto = entry.protocolLabel.map { " [\($0)]" } ?? ""
             return "[\(Self.logDateFormatter.string(from: entry.timestamp))] [\(entry.level.rawValue.uppercased())]\(proto) [\(entry.shareName)] \(entry.message)"
         }

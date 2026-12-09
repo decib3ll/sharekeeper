@@ -19,19 +19,42 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         return formatter
     }()
 
-    private var observerID: UUID?
+    private var tracker: ObservationTracker?
     private var passwordLoadTask: Task<Void, Never>?
     private var ssidTask: Task<Void, Never>?
     private var testTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     private var mountCheckTask: Task<Void, Never>?
-    private var mountMonitorTask: Task<Void, Never>?
+    private var lastCheckedVolumeRevision = -1
     private var countdownTask: Task<Void, Never>?
     private var diagnosticsCopyResetTask: Task<Void, Never>?
 
     private var draft: ShareConfig
     private var previousProtocol: ShareProtocol
     private var isAdoptedMountDisconnected = false
+
+    /// Test/diagnostic view of the adoption banner state.
+    var isAdoptedMountCurrentlyDisconnected: Bool { isAdoptedMountDisconnected }
+
+    /// Test/diagnostic views of external-change conflict detection.
+    var externalChangeNoticeText: String? { externalChangeNotice }
+    var hasLocalEdits: Bool { hasUnsavedChanges }
+    var isReloadBannerVisible: Bool { !bannerReloadButton.isHidden && !bannerContainer.isHidden }
+    var hostFieldValue: String { hostField.stringValue }
+    var displayNameFieldValue: String { displayNameField.stringValue }
+
+    /// Test hook: simulates the user typing into the host field, making the form dirty.
+    func setHostTextForTesting(_ text: String) {
+        hostField.stringValue = text
+        syncDraftFromFields()
+        updateUIState()
+    }
+
+    /// Test hook: invokes the banner's reload action exactly as a click would.
+    func clickReloadBannerForTesting() { bannerReloadButton.performClick(nil) }
+
+    var isLoadingPasswordForTesting: Bool { isLoadingPassword }
+
     private var loadedPassword = ""
     private var passwordLoadError: String?
     private var saveError: String?
@@ -47,16 +70,16 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     // Controls
     private var adoptionSection: SettingsSectionView?
     private let adoptionIcon = NSImageView()
-    private let adoptionTitleLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold), singleLine: true)
-    private let adoptionDetailLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+    private let adoptionTitleLabel = AppKitUI.makeLabel("", font: Design.Typography.sectionHeader, singleLine: true)
+    private let adoptionDetailLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
 
     private var diagnosticsSection: SettingsSectionView?
     private let diagnosticsIcon = NSImageView()
-    private let diagnosticsStageLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold))
-    private let diagnosticsSummaryLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .labelColor)
-    private let diagnosticsNextStepLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+    private let diagnosticsStageLabel = AppKitUI.makeLabel("", font: Design.Typography.sectionHeader)
+    private let diagnosticsSummaryLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .labelColor)
+    private let diagnosticsNextStepLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
     private var diagnosticsTimestampsRow: NSView?
-    private let diagnosticsTimestampsLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+    private let diagnosticsTimestampsLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
     private let diagnosticsRetryButton = NSButton(title: String(localized: "Retry Now"), target: nil, action: nil)
     private let diagnosticsCopyReportButton = NSButton(title: String(localized: "Copy Diagnostic Report"), target: nil, action: nil)
 
@@ -71,18 +94,18 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private let displayNameField = NSTextField()
     private let protocolPopUp = NSPopUpButton()
     private var readOnlyNoteRow: NSView?
-    private let readOnlyNoteLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+    private let readOnlyNoteLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
     private let hostField = NSTextField()
     private let portField = NSTextField()
     private let portResetButton = NSButton(title: String(localized: "Reset"), target: nil, action: nil)
     private var portValidationRow: NSView?
-    private let portValidationLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .statusError)
+    private let portValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
     private let sharePathTitleLabel = AppKitUI.makeLabel("", singleLine: true)
     private let sharePathsStack = NSStackView()
     private var pathRowEntries: [PathRowEntry] = []
     private let addPathButton = NSButton(title: String(localized: "Add Path"), target: nil, action: nil)
     private var pathValidationRow: NSView?
-    private let pathValidationLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .statusError)
+    private let pathValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
     private var smbRootNoteRow: NSView?
     private var mountURLRow: NSView?
     private let mountURLTitleLabel = AppKitUI.makeLabel(String(localized: "Mount URL"), singleLine: true)
@@ -96,7 +119,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private var appleIDNoteRow: NSView?
     private let appleIDNoteLabel = AppKitUI.makeLabel(
         String(localized: "Mounted with Apple ID authentication. Enter a Registered User username and password for automatic reconnect, or enable Guest / Anonymous Access."),
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        font: Design.Typography.secondary,
         color: .secondaryLabelColor
     )
     private var usernameRow: NSView?
@@ -105,19 +128,19 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private let passwordField = NSSecureTextField()
     private var passwordStatusRow: NSView?
     private let passwordSpinner = NSProgressIndicator()
-    private let passwordStatusLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+    private let passwordStatusLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
 
     private let wifiSSIDField = NSTextField()
     private let useCurrentSSIDButton = NSButton(title: String(localized: "Use Current"), target: nil, action: nil)
     private let ssidSpinner = NSProgressIndicator()
-    private let ssidNoteLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+    private let ssidNoteLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
     private let locationSettingsButton = NSButton(title: String(localized: "Location Settings"), target: nil, action: nil)
 
     private var reconnectSection: SettingsSectionView?
     private var reconnectStatusRow: NSView?
     private let reconnectStatusIcon = NSImageView()
     private let reconnectStatusSpinner = NSProgressIndicator()
-    private let reconnectStatusLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize))
+    private let reconnectStatusLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary)
     private let retryNowButton = NSButton(title: String(localized: "Retry Now"), target: nil, action: nil)
     private let pauseAutoReconnectSwitch = NSSwitch()
     private let retryModePopUp = NSPopUpButton()
@@ -131,19 +154,32 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
     private let fixedIntervalField = NSTextField()
     private let fixedIntervalStepper = NSStepper()
     private var retryDelayValidationRow: NSView?
-    private let retryDelayValidationLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .statusError)
+    private let retryDelayValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
     private let limitRetriesSwitch = NSSwitch()
     private var maxAttemptsRow: NSView?
     private let maxAttemptsField = NSTextField()
     private let maxAttemptsStepper = NSStepper()
     private var maxAttemptsValidationRow: NSView?
-    private let maxAttemptsValidationLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .statusError)
-    private let retrySummaryLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize), color: .secondaryLabelColor)
+    private let maxAttemptsValidationLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .statusError)
+    private let retrySummaryLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary, color: .secondaryLabelColor)
 
     private let bannerDivider = AppKitUI.makeSeparator()
     private let bannerContainer = NSView()
     private let bannerIcon = NSImageView()
-    private let bannerLabel = AppKitUI.makeLabel("", font: .systemFont(ofSize: NSFont.smallSystemFontSize))
+    private let bannerLabel = AppKitUI.makeLabel("", font: Design.Typography.secondary)
+    private let bannerReloadButton = NSButton(title: String(localized: "Reload Saved Settings"), target: nil, action: nil)
+
+    /// Banner tones for the editor's single result strip.
+    private enum BannerTone {
+        case success
+        case warning
+        case error
+    }
+
+    /// Set when the saved share changed elsewhere (import, another pane) while this form holds
+    /// unsaved edits, so the user can reload instead of silently overwriting.
+    private var externalChangeNotice: String?
+    private var savedShareStillExists = true
 
     private let testButton = NSButton(title: String(localized: "Test Connection"), target: nil, action: nil)
     private let secondaryButton = NSButton(title: "", target: nil, action: nil)
@@ -183,15 +219,9 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         testTask?.cancel()
         saveTask?.cancel()
         mountCheckTask?.cancel()
-        mountMonitorTask?.cancel()
         countdownTask?.cancel()
         diagnosticsCopyResetTask?.cancel()
-        if let observerID {
-            let vm = viewModel
-            Task { @MainActor in
-                vm.removeObserver(observerID)
-            }
-        }
+        tracker?.cancel()
     }
 
     override func loadView() {
@@ -279,29 +309,28 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         populateInitialFields()
         updateUIState()
 
-        observerID = viewModel.addObserver { [weak self] in
+        reloadSavedPassword()
+
+        if isAdopting {
+            refreshAdoptedMountPresence()
+        }
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        startTrackingModelChanges(
+            in: &tracker,
+            viewModel: viewModel,
+            includesVolumeChanges: isAdopting
+        ) { [weak self] in
             self?.handleViewModelDidUpdate()
         }
-
-        if !isNewShare {
-            let shareID = originalShare.id
-            passwordLoadTask = Task { [weak self] in
-                guard let self else { return }
-                let result = await self.viewModel.loadPassword(for: shareID)
-                guard !Task.isCancelled else { return }
-                self.passwordField.stringValue = result.password
-                self.loadedPassword = result.password
-                self.passwordLoadError = result.errorMessage.map {
-                    String(localized: "Could not read the saved password. \($0)")
-                }
-                self.isLoadingPassword = false
-                self.updateUIState()
-            }
-        }
+        handleViewModelDidUpdate()
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        stopTrackingModelChanges(in: &tracker)
         countdownTask?.cancel()
         countdownTask = nil
     }
@@ -483,7 +512,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
 
         let smbNoteLabel = AppKitUI.makeLabel(
             String(localized: "Leave this blank to connect to the server root. macOS will ask which shares to mount if the server root cannot be mounted directly."),
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .secondaryLabelColor
         )
         smbRootNoteRow = section.addRow(makeInfoRow(label: smbNoteLabel))
@@ -760,7 +789,7 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
 
         let unitLabel = AppKitUI.makeLabel(
             unitText,
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .secondaryLabelColor,
             singleLine: true
         )
@@ -781,17 +810,31 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         bannerIcon.translatesAutoresizingMaskIntoConstraints = false
         bannerIcon.setContentHuggingPriority(.required, for: .horizontal)
 
+        bannerReloadButton.isHidden = true
+        bannerReloadButton.bezelStyle = .rounded
+        bannerReloadButton.controlSize = .small
+        bannerReloadButton.target = self
+        bannerReloadButton.action = #selector(reloadFromCurrentSettingsClicked)
+        bannerReloadButton.setAccessibilityLabel(String(localized: "Reload the saved share settings"))
+        bannerReloadButton.translatesAutoresizingMaskIntoConstraints = false
+        bannerReloadButton.setContentHuggingPriority(.required, for: .horizontal)
+
         bannerContainer.addSubview(bannerIcon)
         bannerContainer.addSubview(bannerLabel)
+        bannerContainer.addSubview(bannerReloadButton)
 
         NSLayoutConstraint.activate([
             bannerIcon.leadingAnchor.constraint(equalTo: bannerContainer.leadingAnchor, constant: 16),
             bannerIcon.centerYAnchor.constraint(equalTo: bannerContainer.centerYAnchor),
 
             bannerLabel.leadingAnchor.constraint(equalTo: bannerIcon.trailingAnchor, constant: 6),
-            bannerLabel.trailingAnchor.constraint(equalTo: bannerContainer.trailingAnchor, constant: -16),
-            bannerLabel.topAnchor.constraint(equalTo: bannerContainer.topAnchor, constant: 8),
-            bannerLabel.bottomAnchor.constraint(equalTo: bannerContainer.bottomAnchor, constant: -8)
+            bannerLabel.centerYAnchor.constraint(equalTo: bannerContainer.centerYAnchor),
+            bannerLabel.topAnchor.constraint(greaterThanOrEqualTo: bannerContainer.topAnchor, constant: 8),
+            bannerLabel.bottomAnchor.constraint(lessThanOrEqualTo: bannerContainer.bottomAnchor, constant: -8),
+            bannerLabel.trailingAnchor.constraint(lessThanOrEqualTo: bannerReloadButton.leadingAnchor, constant: -10),
+
+            bannerReloadButton.trailingAnchor.constraint(equalTo: bannerContainer.trailingAnchor, constant: -16),
+            bannerReloadButton.centerYAnchor.constraint(equalTo: bannerContainer.centerYAnchor)
         ])
     }
 
@@ -1115,7 +1158,11 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         return builtDraft != originalShare || passwordField.stringValue != loadedPassword
     }
 
-    private func refreshAdoptedMountPresence(for mountPoint: URL) {
+    /// Re-checks whether the mount being adopted is still present. Driven by
+    /// `AppViewModel.volumeRevision`, so the editor needs no `NSWorkspace` observer of its own.
+    private func refreshAdoptedMountPresence() {
+        guard let mountPoint = adoptionMountPoint else { return }
+        lastCheckedVolumeRevision = viewModel.volumeRevision
         mountCheckTask?.cancel()
         mountCheckTask = Task { [weak self] in
             guard let self else { return }
@@ -1123,43 +1170,6 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
             guard !Task.isCancelled else { return }
             self.isAdoptedMountDisconnected = !stillActive
             self.updateUIState()
-        }
-    }
-
-    private func observeAdoptedMountChanges(at mountPoint: URL) {
-        let standardizedTarget = mountPoint.standardizedFileURL
-        let center = NSWorkspace.shared.notificationCenter
-        mountMonitorTask = Task { [weak self] in
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { [weak self] in
-                    for await notification in center.notifications(named: NSWorkspace.didUnmountNotification) {
-                        guard !Task.isCancelled, let self else { break }
-                        let urlFromKey = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
-                        let pathFallback = (notification.userInfo?["NSDevicePath"] as? String).map {
-                            URL(fileURLWithPath: $0)
-                        }
-                        if let unmountedURL = (urlFromKey ?? pathFallback)?.standardizedFileURL,
-                           unmountedURL == standardizedTarget {
-                            await MainActor.run {
-                                self.isAdoptedMountDisconnected = true
-                                self.updateUIState()
-                            }
-                        } else {
-                            await MainActor.run {
-                                self.refreshAdoptedMountPresence(for: standardizedTarget)
-                            }
-                        }
-                    }
-                }
-                group.addTask { [weak self] in
-                    for await _ in center.notifications(named: NSWorkspace.didMountNotification) {
-                        guard !Task.isCancelled, let self else { break }
-                        await MainActor.run {
-                            self.refreshAdoptedMountPresence(for: standardizedTarget)
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -1315,49 +1325,100 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         updateReconnectStatusRow()
 
         // Result banner
-        let bannerContent: (message: String, success: Bool)?
+        let bannerContent: (message: String, tone: BannerTone)?
         if let saveError {
-            bannerContent = (saveError, false)
+            bannerContent = (saveError, .error)
+        } else if let externalChangeNotice {
+            bannerContent = (externalChangeNotice, .warning)
         } else if let testResult {
-            bannerContent = (testResult.message, testResult.success)
+            bannerContent = (testResult.message, testResult.success ? .success : .error)
         } else {
             bannerContent = nil
         }
 
         if let bannerContent {
+            let symbolName: String
+            let tintColor: NSColor
+            switch bannerContent.tone {
+            case .success:
+                symbolName = "checkmark.circle.fill"
+                tintColor = .statusSuccess
+            case .warning:
+                symbolName = "exclamationmark.triangle.fill"
+                tintColor = .statusWarning
+            case .error:
+                symbolName = "exclamationmark.triangle.fill"
+                tintColor = .statusError
+            }
             bannerDivider.isHidden = false
             bannerContainer.isHidden = false
-            bannerIcon.image = AppKitUI.makeSymbolImage(
-                named: bannerContent.success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill",
-                pointSize: 12
-            )
-            bannerIcon.contentTintColor = bannerContent.success ? .statusSuccess : .statusError
+            bannerIcon.image = AppKitUI.makeSymbolImage(named: symbolName, pointSize: 12)
+            bannerIcon.contentTintColor = tintColor
             bannerLabel.stringValue = bannerContent.message
-            bannerLabel.textColor = bannerContent.success ? .statusSuccess : .statusError
+            bannerLabel.textColor = tintColor
+            bannerReloadButton.isHidden = bannerContent.tone != .warning
             bannerContainer.setAccessibilityLabel(bannerContent.message)
         } else {
             bannerDivider.isHidden = true
             bannerContainer.isHidden = true
+            bannerReloadButton.isHidden = true
         }
 
         updateFooterButtons()
     }
 
     private func handleViewModelDidUpdate() {
-        if !isNewShare,
-           let latestShare = viewModel.shares.first(where: { $0.id == originalShare.id }) {
-            let localSwitchMatchesOriginal = (pauseAutoReconnectSwitch.state == .on) == originalShare.isAutoReconnectPaused
-            if latestShare.isAutoReconnectPaused != originalShare.isAutoReconnectPaused, localSwitchMatchesOriginal {
-                originalShare.isAutoReconnectPaused = latestShare.isAutoReconnectPaused
-                draft.isAutoReconnectPaused = latestShare.isAutoReconnectPaused
-                pauseAutoReconnectSwitch.state = latestShare.isAutoReconnectPaused ? .on : .off
-                updateUIState()
-                return
-            }
+        if isAdopting, viewModel.volumeRevision != lastCheckedVolumeRevision {
+            refreshAdoptedMountPresence()
         }
+
+        syncWithSavedConfiguration()
         updateDiagnosticsSection()
         updateReconnectStatusRow()
         updateFooterButtons()
+    }
+
+    /// Reconciles the form against the saved share.
+    ///
+    /// An import, a menu bar action, or another pane can change the share while this editor is
+    /// open. Without local edits the form adopts the saved state; with local edits the user is
+    /// warned instead of having their typing — or theirs — silently overwritten.
+    private func syncWithSavedConfiguration() {
+        guard !isNewShare else { return }
+        let noticeBefore = externalChangeNotice
+
+        if let latestShare = viewModel.shares.first(where: { $0.id == originalShare.id }) {
+            savedShareStillExists = true
+            if latestShare != originalShare {
+                if hasUnsavedChanges {
+                    externalChangeNotice = String(
+                        localized: "These settings changed elsewhere while you were editing. Reload the saved settings before saving, or your changes will replace theirs."
+                    )
+                } else {
+                    originalShare = latestShare
+                    draft = latestShare
+                    previousProtocol = latestShare.protocolType
+                    lastDestinationKey = latestShare.destinationKey
+                    externalChangeNotice = nil
+                    populateInitialFields()
+                    testResult = nil
+                    updateUIState()
+                    reloadSavedPassword()
+                }
+            } else {
+                externalChangeNotice = nil
+            }
+        } else if savedShareStillExists {
+            savedShareStillExists = false
+            externalChangeNotice = String(
+                localized: "This share was removed while you were editing. Saving will add it again."
+            )
+        }
+
+        // The banner lives in `updateUIState`; redraw when the conflict state flipped.
+        if externalChangeNotice != noticeBefore {
+            updateUIState()
+        }
     }
 
     private func updateDiagnosticsSection() {
@@ -1724,6 +1785,47 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
         updateUIState()
     }
 
+    /// Adopts the saved configuration, discarding this form's unsaved typing, after an
+    /// external change was flagged.
+    @objc private func reloadFromCurrentSettingsClicked() {
+        guard let latestShare = viewModel.shares.first(where: { $0.id == originalShare.id }) else {
+            externalChangeNotice = nil
+            updateUIState()
+            return
+        }
+        originalShare = latestShare
+        draft = latestShare
+        previousProtocol = latestShare.protocolType
+        lastDestinationKey = latestShare.destinationKey
+        externalChangeNotice = nil
+        saveError = nil
+        testResult = nil
+        populateInitialFields()
+        updateUIState()
+        reloadSavedPassword()
+    }
+
+    /// Reads the stored credential for the current share into the password field. Used on
+    /// load and whenever the form adopts a configuration saved elsewhere.
+    private func reloadSavedPassword() {
+        guard !isNewShare else { return }
+        let shareID = originalShare.id
+        isLoadingPassword = true
+        passwordLoadTask?.cancel()
+        passwordLoadTask = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.viewModel.loadPassword(for: shareID)
+            guard !Task.isCancelled else { return }
+            self.passwordField.stringValue = result.password
+            self.loadedPassword = result.password
+            self.passwordLoadError = result.errorMessage.map {
+                String(localized: "Could not read the saved password. \($0)")
+            }
+            self.isLoadingPassword = false
+            self.updateUIState()
+        }
+    }
+
     @objc private func retryNowClicked() {
         let share = viewModel.shares.first(where: { $0.id == originalShare.id }) ?? originalShare
         Task { [weak self] in
@@ -1803,6 +1905,8 @@ final class ShareEditorViewController: NSViewController, NSTextFieldDelegate {
                 self.loadedPassword = currentPassword
                 self.originalShare = candidate
                 self.passwordLoadError = nil
+                self.externalChangeNotice = nil
+                self.savedShareStillExists = true
                 self.updateUIState()
                 self.onSaved(candidate.id)
             case .duplicate, .passwordRequired, .credentialFailure, .persistenceFailure:

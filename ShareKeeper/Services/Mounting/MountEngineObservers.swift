@@ -42,6 +42,10 @@ extension MountEngine {
 
     func restartWatchdogTimer() {
         watchdogTask?.cancel()
+        guard lifecycleState == .running else {
+            watchdogTask = nil
+            return
+        }
         let intervalSeconds = preferences.watchdogInterval.rawValue
 
         watchdogTask = Task { [weak self] in

@@ -7,7 +7,8 @@ import UniformTypeIdentifiers
 final class GeneralSettingsViewController: NSViewController {
     private let viewModel: AppViewModel
     private let buildMetadata: AppBuildMetadata
-    private var observerID: UUID?
+    private var tracker: ObservationTracker?
+    private var activationTask: Task<Void, Never>?
     private var activeTransferTask: Task<Void, Never>?
 
     private let developerURL = URL(string: "https://codeberg.org/bell")
@@ -18,7 +19,7 @@ final class GeneralSettingsViewController: NSViewController {
     private var errorRow: NSView?
     private let launchAtLoginErrorLabel = AppKitUI.makeLabel(
         "",
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        font: Design.Typography.secondary,
         color: .statusError
     )
 
@@ -32,7 +33,7 @@ final class GeneralSettingsViewController: NSViewController {
     private let transferSpinner = NSProgressIndicator()
     private let transferProgressLabel = AppKitUI.makeLabel(
         "",
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+        font: Design.Typography.secondary,
         color: .secondaryLabelColor,
         singleLine: true
     )
@@ -40,7 +41,7 @@ final class GeneralSettingsViewController: NSViewController {
     private let transferBannerIcon = NSImageView()
     private let transferBannerLabel = AppKitUI.makeLabel(
         "",
-        font: .systemFont(ofSize: NSFont.smallSystemFontSize)
+        font: Design.Typography.secondary
     )
     private let transferBannerDismissButton = NSButton(title: String(localized: "Dismiss"), target: nil, action: nil)
 
@@ -67,12 +68,8 @@ final class GeneralSettingsViewController: NSViewController {
 
     deinit {
         activeTransferTask?.cancel()
-        if let observerID {
-            let vm = viewModel
-            Task { @MainActor in
-                vm.removeObserver(observerID)
-            }
-        }
+        activationTask?.cancel()
+        tracker?.cancel()
     }
 
     override func loadView() {
@@ -122,18 +119,26 @@ final class GeneralSettingsViewController: NSViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         render()
-        observerID = viewModel.addObserver { [weak self] in
-            self?.render()
-        }
     }
 
     override func viewWillAppear() {
         super.viewWillAppear()
+        startTrackingModelChanges(in: &tracker, viewModel: viewModel) { [weak self] in
+            self?.render()
+        }
+        // Login-item approval can change in System Settings while the pane is open.
+        startTrackingAppActivation(in: &activationTask) { [weak self] in
+            self?.refreshLaunchAtLoginStatus()
+            self?.render()
+        }
         refreshLaunchAtLoginStatus()
+        render()
     }
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
+        stopTrackingModelChanges(in: &tracker)
+        stopTrackingAppActivation(in: &activationTask)
         activeTransferTask?.cancel()
         activeTransferTask = nil
         if isTransferInProgress {
@@ -159,7 +164,7 @@ final class GeneralSettingsViewController: NSViewController {
 
         let approvalLabel = AppKitUI.makeLabel(
             String(localized: "Requires approval in System Settings > Login Items."),
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .statusWarning
         )
         let openLoginButton = NSButton(
@@ -211,7 +216,7 @@ final class GeneralSettingsViewController: NSViewController {
 
         let caption = AppKitUI.makeLabel(
             String(localized: "Periodically verifies mounted shares and reconnects dropped or stale volumes, waiting progressively longer between failed attempts."),
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .secondaryLabelColor
         )
         section.addRow(caption)
@@ -296,7 +301,7 @@ final class GeneralSettingsViewController: NSViewController {
 
         let caption = AppKitUI.makeLabel(
             String(localized: "Export or import share definitions and preferences as JSON. Saved passwords are excluded by default unless you choose encrypted export."),
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .secondaryLabelColor
         )
         section.addRow(caption)
@@ -345,7 +350,7 @@ final class GeneralSettingsViewController: NSViewController {
 
         let applicationLabel = AppKitUI.makeLabel(
             buildMetadata.aboutDetailText,
-            font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+            font: Design.Typography.secondary,
             color: .secondaryLabelColor
         )
         applicationLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -366,7 +371,7 @@ final class GeneralSettingsViewController: NSViewController {
         if buildMetadata.channel == .beta {
             let caption = AppKitUI.makeLabel(
                 String(localized: "Beta builds track the latest tested main branch and may change without a tagged release."),
-                font: .systemFont(ofSize: NSFont.smallSystemFontSize),
+                font: Design.Typography.secondary,
                 color: .statusWarning
             )
             caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -388,7 +393,7 @@ final class GeneralSettingsViewController: NSViewController {
                 attributes: [
                     .foregroundColor: NSColor.linkColor,
                     .underlineStyle: NSUnderlineStyle.single.rawValue,
-                    .font: NSFont.systemFont(ofSize: NSFont.systemFontSize)
+                    .font: Design.Typography.body
                 ]
             )
             linkButton.setAccessibilityLabel(String(localized: "Open the build source reference"))
@@ -412,7 +417,7 @@ final class GeneralSettingsViewController: NSViewController {
                 attributes: [
                     .foregroundColor: NSColor.linkColor,
                     .underlineStyle: NSUnderlineStyle.single.rawValue,
-                    .font: NSFont.systemFont(ofSize: NSFont.systemFontSize)
+                    .font: Design.Typography.body
                 ]
             )
             section.addLabeledRow(title: String(localized: "Website"), control: linkButton)

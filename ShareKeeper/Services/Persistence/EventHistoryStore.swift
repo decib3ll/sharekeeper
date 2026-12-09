@@ -482,6 +482,9 @@ nonisolated final class EventHistoryStore: EventHistoryStoring, @unchecked Senda
                 state.hasReportedWriteFailure = false
             }
         } catch {
+            AppLog.eventHistory.error(
+                "Could not persist event history: \(error.localizedDescription, privacy: .private)"
+            )
             let shouldReport = fileStateLock.withLock { state -> Bool in
                 guard !state.hasReportedWriteFailure else { return false }
                 state.hasReportedWriteFailure = true
@@ -637,6 +640,7 @@ nonisolated final class EventHistoryStore: EventHistoryStoring, @unchecked Senda
         try fileManager.moveItem(at: activeFileURL, to: firstRotated)
         try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: firstRotated.path)
         fileStateLock.withLock { $0.cachedActiveFileDay = nil }
+        AppLog.eventHistory.debug("Rotated on-disk event history.")
     }
 
     private func pruneExpiredFiles(referenceDate: Date) {

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 
 extension MountEngine {
     private static let retryTimeFormatter: DateFormatter = {
@@ -12,20 +13,33 @@ extension MountEngine {
 
     func reconcileAndMount(forceRetry: Bool, userInitiated: Bool = false) async {
         guard !shares.isEmpty else { return }
-        isCheckingAll = true
-        publishSnapshot()
+
+        // Coalesced waiters still count as an outstanding pass, so the flag can never be
+        // cleared while another caller is reconciling.
+        reconciliationPassCount += 1
+        if !isCheckingAll {
+            isCheckingAll = true
+            publishSnapshot()
+        }
 
         await reconciliationGate.run(forceRetry: forceRetry, userInitiated: userInitiated) { [weak self] force, userInitiatedPass in
             guard let self else { return }
             await self.performReconciliation(forceRetry: force, userInitiated: userInitiatedPass)
         }
 
-        isCheckingAll = false
-        publishSnapshot()
+        reconciliationPassCount = max(0, reconciliationPassCount - 1)
+        let stillChecking = reconciliationPassCount > 0
+        if isCheckingAll != stillChecking {
+            isCheckingAll = stillChecking
+            publishSnapshot()
+        }
     }
 
     func performReconciliation(forceRetry: Bool, userInitiated: Bool = false) async {
         guard !shares.isEmpty else { return }
+
+        let signpost = AppLog.signposter.beginInterval("Reconcile shares")
+        defer { AppLog.signposter.endInterval("Reconcile shares", signpost) }
 
         let mountedVolumes = await mounter.discoverMountedNetworkVolumes()
         let sharesToCheck = shares
@@ -40,24 +54,42 @@ extension MountEngine {
         }
     }
 
+    /// Mounts whatever is missing for one share.
+    ///
+    /// Every `await` here can outlive the configuration it started with — the user can edit or
+    /// delete the share, pause it, or unmount it while DNS/TCP/NetFS work is in flight. The
+    /// live configuration is therefore re-read after each suspension point, and the pass aborts
+    /// if the destination identity changed so the newer settings are mounted by their own pass
+    /// instead of by a stale snapshot.
     func ensureMounted(
-        share: ShareConfig,
+        share requestedShare: ShareConfig,
         mountedVolumes: [MountedVolumeInfo],
         forceRetry: Bool,
         userInitiated: Bool = false
     ) async {
-        guard shares.contains(where: { $0.id == share.id }),
-              !inFlightShareIDs.contains(share.id) else {
+        let shareID = requestedShare.id
+        guard !inFlightShareIDs.contains(shareID),
+              let initialShare = shares.first(where: { $0.id == shareID }) else {
             return
         }
-        inFlightShareIDs.insert(share.id)
+        inFlightShareIDs.insert(shareID)
         defer {
-            inFlightShareIDs.remove(share.id)
+            inFlightShareIDs.remove(shareID)
             publishSnapshot()
         }
 
-        let targetPaths = share.targetPaths
-        var existingPerPath = trackedMountPoints[share.id] ?? [:]
+        var share = initialShare
+        var targetPaths = initialShare.targetPaths
+
+        /// Re-reads the live configuration. Returns `false` when the share was deleted.
+        func refreshConfiguration() -> Bool {
+            guard let latest = shares.first(where: { $0.id == shareID }) else { return false }
+            share = latest
+            targetPaths = latest.targetPaths
+            return true
+        }
+
+        var existingPerPath = trackedMountPoints[shareID] ?? [:]
         var healthyMountPoints: [String: URL] = [:]
         var missingPaths: [String] = []
         var detectedStaleMount = false
@@ -73,7 +105,7 @@ extension MountEngine {
                 among: mountedVolumes
             ) {
                 let isResponsive = await mounter.isMountResponsive(at: mounted.url, timeoutSeconds: 2.0)
-                guard shares.contains(where: { $0.id == share.id }) else { return }
+                guard refreshConfiguration() else { return }
 
                 if isResponsive {
                     healthyMountPoints[key] = mounted.url.standardizedFileURL
@@ -84,10 +116,11 @@ extension MountEngine {
                         protocolLabel: share.protocolType.shortBadge,
                         level: .warning,
                         message: String(localized: "Stale mount at \(mounted.url.path) failed responsiveness check; forcing unmount."),
-                        shareID: share.id,
+                        shareID: shareID,
                         category: .disconnect
                     )
                     _ = await mounter.unmountVolume(at: mounted.url, forceOnFailure: true)
+                    guard refreshConfiguration() else { return }
                     existingPerPath.removeValue(forKey: key)
                     missingPaths.append(path)
                 }
@@ -98,21 +131,21 @@ extension MountEngine {
         }
 
         if healthyMountPoints.isEmpty {
-            trackedMountPoints.removeValue(forKey: share.id)
+            trackedMountPoints.removeValue(forKey: shareID)
         } else {
-            trackedMountPoints[share.id] = healthyMountPoints
+            trackedMountPoints[shareID] = healthyMountPoints
         }
 
         if detectedStaleMount {
-            statuses[share.id] = .disconnected(lastError: String(localized: "Stale mount"))
-            let currentShare = shares.first(where: { $0.id == share.id }) ?? share
-            if !currentShare.isAutoReconnectPaused {
-                sharesPendingRecoveryAlert.insert(share.id)
+            statuses[shareID] = .disconnected(lastError: String(localized: "Stale mount"))
+            if !share.isAutoReconnectPaused {
+                sharesPendingRecoveryAlert.insert(shareID)
             }
             await notificationManager.notify(
-                share: currentShare,
+                share: share,
                 event: .unexpectedDisconnect(reason: String(localized: "Stale mount failed responsiveness check and was reset."))
             )
+            guard refreshConfiguration() else { return }
         }
 
         if missingPaths.isEmpty {
@@ -121,14 +154,15 @@ extension MountEngine {
                 return
             }
 
-            manuallyUnmountedShareIDs.remove(share.id)
-            previouslyConnectedShareIDs.insert(share.id)
-            trackedMountPoints[share.id] = healthyMountPoints
+            manuallyUnmountedShareIDs.remove(shareID)
+            previouslyConnectedShareIDs.insert(shareID)
+            trackedMountPoints[shareID] = healthyMountPoints
 
-            let wasAlreadyConnected = statuses[share.id]?.isConnected ?? false
-            statuses[share.id] = .connected(mountPoint: primaryURL)
+            let wasAlreadyConnected = statuses[shareID]?.isConnected ?? false
+            statuses[shareID] = .connected(mountPoint: primaryURL)
             recordConnectionSuccess(for: share)
-            await resetBackoff(for: share.id)
+            await resetBackoff(for: shareID)
+            guard refreshConfiguration() else { return }
 
             if !wasAlreadyConnected {
                 let summaryPaths = targetPaths.compactMap { healthyMountPoints[ShareConfig.pathKey(for: $0)]?.path }
@@ -138,10 +172,10 @@ extension MountEngine {
                     protocolLabel: share.protocolType.shortBadge,
                     level: .success,
                     message: String(localized: "Mounted at \(mountedSummary)."),
-                    shareID: share.id,
+                    shareID: shareID,
                     category: .connection
                 )
-                if sharesPendingRecoveryAlert.remove(share.id) != nil {
+                if sharesPendingRecoveryAlert.remove(shareID) != nil {
                     await notificationManager.notify(
                         share: share,
                         event: .recovered(mountPointName: primaryURL.lastPathComponent)
@@ -151,33 +185,32 @@ extension MountEngine {
             return
         }
 
-        guard !manuallyUnmountedShareIDs.contains(share.id) else {
+        guard !manuallyUnmountedShareIDs.contains(shareID) else {
             if healthyMountPoints.isEmpty {
-                statuses[share.id] = .disconnected(lastError: nil)
+                statuses[shareID] = .disconnected(lastError: nil)
             }
             return
         }
 
-        let currentShare = shares.first(where: { $0.id == share.id }) ?? share
-        if currentShare.isAutoReconnectPaused && !userInitiated {
+        if share.isAutoReconnectPaused && !userInitiated {
             if healthyMountPoints.isEmpty {
-                if statuses[share.id] == nil || statuses[share.id]?.isConnecting == true {
-                    statuses[share.id] = .notMounted
+                if statuses[shareID] == nil || statuses[shareID]?.isConnecting == true {
+                    statuses[shareID] = .notMounted
                 }
             }
-            if diagnostics[share.id]?.stage != .paused {
+            if diagnostics[shareID]?.stage != .paused {
                 let reasonText: String? = {
-                    switch statuses[share.id] {
+                    switch statuses[shareID] {
                     case .connected, .notMounted, .none:
                         return nil
                     case let .disconnected(lastError):
                         return lastError
                     default:
-                        return statuses[share.id]?.statusText
+                        return statuses[shareID]?.statusText
                     }
                 }()
-                diagnostics[share.id] = DiagnosticClassifier.pausedDiagnostic(
-                    for: currentShare,
+                diagnostics[shareID] = DiagnosticClassifier.pausedDiagnostic(
+                    for: share,
                     underlyingReason: reasonText
                 )
             }
@@ -195,17 +228,18 @@ extension MountEngine {
             }
         }
         guard !hasInvalidHostSyntax, missingTargets.count == missingPaths.count else {
-            statuses[share.id] = .error(String(localized: "Invalid configuration"))
+            statuses[shareID] = .error(String(localized: "Invalid configuration"))
             let diagnostic = DiagnosticClassifier.classifyConfigurationFailure(for: share)
             recordDiagnostic(diagnostic, for: share, logLevel: .error)
             return
         }
+        let attemptedDestinationKeys = share.destinationKeys
 
         // Pre-mount stage 2: Wi-Fi SSID filter
         if let requiredSSID = share.trimmedWiFiSSID {
-            let currentSSID = networkMonitor.currentWiFiSSID()
+            let currentSSID = await networkMonitor.currentWiFiSSID()
             if currentSSID != requiredSSID {
-                statuses[share.id] = .waitingForWiFi(requiredSSID: requiredSSID)
+                statuses[shareID] = .waitingForWiFi(requiredSSID: requiredSSID)
                 let diagnostic = DiagnosticClassifier.classifyWiFiFilterMismatch(
                     for: share,
                     requiredSSID: requiredSSID,
@@ -216,18 +250,20 @@ extension MountEngine {
             }
         }
 
-        if !forceRetry && !userInitiated, await retryScheduler.shouldSkipAutomaticRetry(for: share.id) {
+        if !forceRetry && !userInitiated, await retryScheduler.shouldSkipAutomaticRetry(for: shareID) {
             return
         }
+        guard refreshConfiguration() else { return }
 
-        statuses[share.id] = .connecting
+        let statusBeforeAttempt = statuses[shareID]
+        statuses[shareID] = .connecting
         publishSnapshot()
 
         // Pre-mount stage 3: DNS resolution (skipped automatically for IP literals)
         let dnsOutcome = await networkMonitor.resolveHost(share.normalizedHost, timeoutSeconds: 2.0)
-        guard let refreshedAfterDNS = shares.first(where: { $0.id == share.id }),
-              !manuallyUnmountedShareIDs.contains(share.id),
-              !(refreshedAfterDNS.isAutoReconnectPaused && !userInitiated) else {
+        guard refreshConfiguration(),
+              !manuallyUnmountedShareIDs.contains(shareID),
+              !(share.isAutoReconnectPaused && !userInitiated) else {
             return
         }
         guard dnsOutcome.isResolved else {
@@ -260,9 +296,20 @@ extension MountEngine {
             port: share.effectivePort,
             timeoutSeconds: 2.0
         )
-        guard let refreshedShare = shares.first(where: { $0.id == share.id }),
-              !manuallyUnmountedShareIDs.contains(share.id),
-              !(refreshedShare.isAutoReconnectPaused && !userInitiated) else {
+        guard refreshConfiguration(),
+              !manuallyUnmountedShareIDs.contains(shareID),
+              !(share.isAutoReconnectPaused && !userInitiated) else {
+            return
+        }
+
+        // The destination moved while probing: mounting the URL captured above would use the
+        // superseded settings. Hand off to a fresh pass so the newer configuration is mounted
+        // without waiting for the watchdog. `reconcileAndMount` is deferred because this call
+        // may itself be running inside a gate pass, and the gate is not reentrant.
+        guard share.destinationKeys == attemptedDestinationKeys else {
+            Task { [weak self] in
+                await self?.reconcileAndMount(forceRetry: true)
+            }
             return
         }
 
@@ -284,9 +331,11 @@ extension MountEngine {
             password = nil
         } else {
             username = share.trimmedUsername
-            do {
-                password = try keychain.loadPassword(for: share.id)
-            } catch {
+            // Hop off the actor: a SecurityAgent prompt must not stall every other share.
+            switch await keychain.loadedPassword(for: share.id) {
+            case let .success(loaded):
+                password = loaded
+            case let .failure(error):
                 appendLog(
                     shareName: share.effectiveDisplayName,
                     protocolLabel: share.protocolType.shortBadge,
@@ -297,6 +346,7 @@ extension MountEngine {
                 )
                 password = nil
             }
+            guard refreshConfiguration() else { return }
         }
 
         var firstFailureReason: String?
@@ -309,8 +359,8 @@ extension MountEngine {
                 password: password,
                 isGuest: share.isGuestOrAnonymous
             )
-            let shareStillExists = shares.contains(where: { $0.id == share.id })
-            guard shareStillExists, !manuallyUnmountedShareIDs.contains(share.id) else {
+            let shareStillExists = refreshConfiguration()
+            guard shareStillExists, !manuallyUnmountedShareIDs.contains(shareID) else {
                 // The user deleted or unmounted while NetFS was mounting. Clean up the
                 // newly created mount rather than leaving an untracked volume behind.
                 if outcome.status == 0 {
@@ -321,12 +371,28 @@ extension MountEngine {
                 return
             }
 
+            if NetFSStatus.isCancellation(outcome.status) {
+                // Task cancellation, app teardown, or dismissing the NetFS picker is not
+                // a connection failure: restore the pre-attempt status but do not record
+                // a diagnostic, schedule a retry, or notify the user.
+                if let statusBeforeAttempt, !statusBeforeAttempt.isConnecting {
+                    statuses[shareID] = statusBeforeAttempt
+                } else if let primaryURL = healthyMountPoints.values.first {
+                    statuses[shareID] = .connected(mountPoint: primaryURL)
+                } else {
+                    statuses[shareID] = .notMounted
+                }
+                publishSnapshot()
+                return
+            }
+
             if outcome.status == 0 {
                 let resolvedURL: URL
                 if let directMountPoint = outcome.mountPoints.first {
                     resolvedURL = directMountPoint.standardizedFileURL
                 } else {
                     let refreshedVolumes = await mounter.discoverMountedNetworkVolumes()
+                    guard refreshConfiguration() else { return }
                     if let matched = mounter.matchingVolume(
                         for: share,
                         sharePath: target.path,
@@ -341,15 +407,15 @@ extension MountEngine {
                     }
                 }
 
-                previouslyConnectedShareIDs.insert(share.id)
+                previouslyConnectedShareIDs.insert(shareID)
                 healthyMountPoints[ShareConfig.pathKey(for: target.path)] = resolvedURL
-                trackedMountPoints[share.id] = healthyMountPoints
+                trackedMountPoints[shareID] = healthyMountPoints
                 appendLog(
                     shareName: share.effectiveDisplayName,
                     protocolLabel: share.protocolType.shortBadge,
                     level: .success,
                     message: String(localized: "Mounted successfully at \(resolvedURL.path)."),
-                    shareID: share.id,
+                    shareID: shareID,
                     category: .connection
                 )
             } else {
@@ -376,9 +442,9 @@ extension MountEngine {
 
         if let firstFailureReason, let firstFailureDiagnostic {
             if healthyMountPoints.isEmpty {
-                trackedMountPoints.removeValue(forKey: share.id)
+                trackedMountPoints.removeValue(forKey: shareID)
             } else {
-                trackedMountPoints[share.id] = healthyMountPoints
+                trackedMountPoints[shareID] = healthyMountPoints
             }
             await scheduleFailureBackoff(
                 for: share,
@@ -391,12 +457,12 @@ extension MountEngine {
 
         let primaryKey = ShareConfig.pathKey(for: targetPaths[0])
         if let primaryURL = healthyMountPoints[primaryKey] ?? healthyMountPoints.values.first {
-            previouslyConnectedShareIDs.insert(share.id)
-            trackedMountPoints[share.id] = healthyMountPoints
-            statuses[share.id] = .connected(mountPoint: primaryURL)
+            previouslyConnectedShareIDs.insert(shareID)
+            trackedMountPoints[shareID] = healthyMountPoints
+            statuses[shareID] = .connected(mountPoint: primaryURL)
             recordConnectionSuccess(for: share)
-            await resetBackoff(for: share.id)
-            if sharesPendingRecoveryAlert.remove(share.id) != nil {
+            await resetBackoff(for: shareID)
+            if sharesPendingRecoveryAlert.remove(shareID) != nil {
                 await notificationManager.notify(
                     share: share,
                     event: .recovered(mountPointName: primaryURL.lastPathComponent)
