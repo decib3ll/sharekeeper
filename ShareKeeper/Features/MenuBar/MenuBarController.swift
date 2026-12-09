@@ -6,15 +6,21 @@ import AppKit
 final class MenuBarController: NSObject, NSPopoverDelegate {
     private let viewModel: AppViewModel
     private let onOpenSettings: (UUID?) -> Void
+    private let onOpenConfigurationAssistant: () -> Void
     private let statusItem: NSStatusItem
     private var tracker: ObservationTracker?
     private var popover: NSPopover?
     private var lastSymbolName: String?
     private var lastAccessibilityLabel: String?
 
-    init(viewModel: AppViewModel, onOpenSettings: @escaping (UUID?) -> Void) {
+    init(
+        viewModel: AppViewModel,
+        onOpenSettings: @escaping (UUID?) -> Void,
+        onOpenConfigurationAssistant: @escaping () -> Void = {}
+    ) {
         self.viewModel = viewModel
         self.onOpenSettings = onOpenSettings
+        self.onOpenConfigurationAssistant = onOpenConfigurationAssistant
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
 
@@ -79,6 +85,12 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                     self?.onOpenSettings(shareID)
                 }
             },
+            onOpenConfigurationAssistant: { [weak self] in
+                self?.closePopover()
+                Task { @MainActor [weak self] in
+                    self?.onOpenConfigurationAssistant()
+                }
+            },
             onDismiss: { [weak self] in
                 self?.closePopover()
             },
@@ -134,6 +146,7 @@ private final class MenuBarPopoverViewController: NSViewController {
 
     private let viewModel: AppViewModel
     private let onOpenSettings: (UUID?) -> Void
+    private let onOpenConfigurationAssistant: () -> Void
     private let onDismiss: () -> Void
     private let onShowUpdate: () -> Void
     private var tracker: ObservationTracker?
@@ -155,21 +168,21 @@ private final class MenuBarPopoverViewController: NSViewController {
 
     private let contentContainer = NSView()
     private lazy var emptyStateView: EmptyStateView = {
-        let openSettingsButton = NSButton(
-            title: String(localized: "Open Settings…"),
+        let discoverSharesButton = NSButton(
+            title: String(localized: "Add Shares…"),
             target: self,
-            action: #selector(openSettingsClicked)
+            action: #selector(openConfigurationAssistantClicked)
         )
-        openSettingsButton.controlSize = .small
-        openSettingsButton.bezelStyle = .rounded
-        openSettingsButton.keyEquivalent = "\r"
+        discoverSharesButton.controlSize = .small
+        discoverSharesButton.bezelStyle = .rounded
+        discoverSharesButton.keyEquivalent = "\r"
         return EmptyStateView(
             symbolName: "externaldrive.badge.plus",
             iconPointSize: 22,
             title: String(localized: "No Network Shares Configured"),
             titleFont: Design.Typography.font(for: .callout, weight: .medium),
-            subtitle: String(localized: "Open Settings to add SMB, FTP, NFS, or WebDAV shares."),
-            action: openSettingsButton
+            subtitle: String(localized: "Discover local network servers or adopt mounted shares in Settings."),
+            action: discoverSharesButton
         )
     }()
     private let scrollView = NSScrollView()
@@ -180,11 +193,13 @@ private final class MenuBarPopoverViewController: NSViewController {
     init(
         viewModel: AppViewModel,
         onOpenSettings: @escaping (UUID?) -> Void,
+        onOpenConfigurationAssistant: @escaping () -> Void,
         onDismiss: @escaping () -> Void,
         onShowUpdate: @escaping () -> Void
     ) {
         self.viewModel = viewModel
         self.onOpenSettings = onOpenSettings
+        self.onOpenConfigurationAssistant = onOpenConfigurationAssistant
         self.onDismiss = onDismiss
         self.onShowUpdate = onShowUpdate
         super.init(nibName: nil, bundle: nil)
@@ -582,6 +597,10 @@ private final class MenuBarPopoverViewController: NSViewController {
 
     @objc private func openSettingsClicked() {
         onOpenSettings(nil)
+    }
+
+    @objc private func openConfigurationAssistantClicked() {
+        onOpenConfigurationAssistant()
     }
 
     @objc private func updateBadgeClicked() {

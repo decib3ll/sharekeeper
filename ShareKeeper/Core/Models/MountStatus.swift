@@ -167,10 +167,24 @@ nonisolated struct AppPreferences: Equatable, Codable, Sendable {
     }
 }
 
-/// Result returned by ShareEditorView's Test Connection action.
+/// Result returned by ShareEditorView's Test Connection action and Configuration Assistant probes.
 nonisolated struct ConnectionTestResult: Equatable, Sendable {
     let success: Bool
     let message: String
+    let failureStage: ConnectionFailureStage?
+    let diagnostic: ConnectionDiagnostic?
+
+    init(
+        success: Bool,
+        message: String,
+        failureStage: ConnectionFailureStage? = nil,
+        diagnostic: ConnectionDiagnostic? = nil
+    ) {
+        self.success = success
+        self.message = message
+        self.failureStage = failureStage
+        self.diagnostic = diagnostic
+    }
 }
 
 /// Live retry-backoff metadata tracked per share.

@@ -10,6 +10,8 @@ final class AppDependencies {
     private let networkMonitor: NetworkMonitor
     private let notificationManager: any NotificationManaging
     private let mountEngine: MountEngine
+    private let serviceDiscoverer: any ServiceDiscovering
+    private let discoveryCacheStore: DiscoveryCacheStore
     let appViewModel: AppViewModel
 
     init() {
@@ -27,6 +29,8 @@ final class AppDependencies {
             notificationManager: notificationManager,
             eventHistoryStore: eventHistoryStore
         )
+        let serviceDiscoverer = BonjourServiceBrowser()
+        let discoveryCacheStore = DiscoveryCacheStore()
         // Stat the Caskroom receipts once per launch; the update service only consumes the value.
         let buildMetadata = AppBuildMetadata.current
         let installSource = InstallSourceDetector().detect(forChannel: buildMetadata.channel)
@@ -40,6 +44,8 @@ final class AppDependencies {
         let appViewModel = AppViewModel(
             engine: mountEngine,
             volumeMonitor: WorkspaceVolumeMonitor(),
+            serviceDiscoverer: serviceDiscoverer,
+            discoveryCacheStore: discoveryCacheStore,
             updateService: updateService,
             updateSettings: updateSettings
         )
@@ -51,6 +57,8 @@ final class AppDependencies {
         self.networkMonitor = networkMonitor
         self.notificationManager = notificationManager
         self.mountEngine = mountEngine
+        self.serviceDiscoverer = serviceDiscoverer
+        self.discoveryCacheStore = discoveryCacheStore
         self.appViewModel = appViewModel
 
         // One design-system-wide observer replaces the per-card/per-badge subscriptions.

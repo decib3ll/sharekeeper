@@ -5,6 +5,7 @@ import Foundation
 /// while another pass is still mounting shares.
 actor ReconciliationGate {
     private var isRunning = false
+    private var isExclusiveActive = false
     private var hasPendingRequest = false
     private var pendingForceRetry = false
     private var pendingUserInitiated = false
@@ -19,7 +20,21 @@ actor ReconciliationGate {
         userInitiated: Bool,
         operation: @Sendable @escaping (Bool, Bool) async -> Void
     ) async -> Bool {
-        if isRunning {
+        while isRunning {
+            if isExclusiveActive {
+                let gate = SignalGate()
+                waiters.append(gate)
+                await withTaskCancellationHandler {
+                    await gate.wait()
+                } onCancel: {
+                    gate.cancel()
+                }
+                if Task.isCancelled {
+                    return false
+                }
+                continue
+            }
+
             hasPendingRequest = true
             pendingForceRetry = pendingForceRetry || forceRetry
             pendingUserInitiated = pendingUserInitiated || userInitiated
@@ -53,6 +68,29 @@ actor ReconciliationGate {
             gate.signal()
         }
         return true
+    }
+
+    /// Runs `operation` exclusively with respect to reconciliation passes, waiting for any
+    /// in-flight pass to complete first and holding new passes until `operation` returns.
+    func runExclusive<T: Sendable>(_ operation: @Sendable () async -> T) async -> T {
+        while isRunning {
+            let gate = SignalGate()
+            waiters.append(gate)
+            await gate.wait()
+        }
+
+        isRunning = true
+        isExclusiveActive = true
+        let result = await operation()
+        isExclusiveActive = false
+        isRunning = false
+
+        let pendingWaiters = waiters
+        waiters.removeAll()
+        for gate in pendingWaiters {
+            gate.signal()
+        }
+        return result
     }
 
     /// Current gate occupancy, for diagnostics and tests.

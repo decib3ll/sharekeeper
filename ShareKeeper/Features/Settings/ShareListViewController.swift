@@ -25,6 +25,7 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
     private var sidebarCandidates: [ActiveMountCandidate] = []
     private var sidebarRows: [SidebarRow] = []
     private var isUpdatingSelectionProgrammatically = false
+    private var pendingAssistantPresentation = false
 
     private let sidebarVC: ShareSidebarViewController
     private let detailContainerVC = DetailContainerViewController()
@@ -63,6 +64,9 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
         sidebarVC.onRefreshClicked = { [weak self] in
             self?.reloadActiveMounts()
         }
+        sidebarVC.onDiscoverClicked = { [weak self] in
+            self?.presentConfigurationAssistant()
+        }
 
         let sidebarItem = NSSplitViewItem(viewController: sidebarVC)
         sidebarItem.minimumThickness = 215
@@ -92,6 +96,14 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
             self?.handleModelUpdated()
         }
         handleModelUpdated()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        if pendingAssistantPresentation {
+            pendingAssistantPresentation = false
+            presentConfigurationAssistant()
+        }
     }
 
     override func viewWillDisappear() {
@@ -328,12 +340,43 @@ final class ShareListViewController: NSSplitViewController, NSTableViewDataSourc
             currentDetailKey = key
             let emptyVC = EmptyShareDetailViewController(
                 hasAdoptableMounts: hasAdoptable,
+                onDiscover: { [weak self] in
+                    self?.presentConfigurationAssistant()
+                },
                 onAdd: { [weak self] in
                     self?.startNewShareDraft()
                 }
             )
             detailContainerVC.setContentController(emptyVC)
         }
+    }
+
+    func presentConfigurationAssistant(
+        settleWindowSeconds: TimeInterval = ConfigurationAssistantViewController.defaultSettleWindowSeconds
+    ) {
+        if presentedViewControllers?.contains(where: { $0 is ConfigurationAssistantViewController }) == true {
+            return
+        }
+        guard view.window != nil else {
+            pendingAssistantPresentation = true
+            return
+        }
+        pendingAssistantPresentation = false
+        let assistant = ConfigurationAssistantViewController(
+            viewModel: viewModel,
+            settleWindowSeconds: settleWindowSeconds,
+            onSharesAdded: { [weak self] addedIDs in
+                guard let self else { return }
+                if let firstID = addedIDs.first {
+                    self.selectShare(id: firstID)
+                } else {
+                    self.rebuildSidebarRows()
+                    self.syncUI()
+                }
+                self.reloadActiveMounts()
+            }
+        )
+        presentAsSheet(assistant)
     }
 
     func selectShare(id shareID: UUID) {
@@ -616,9 +659,11 @@ private final class ShareSidebarViewController: NSViewController {
     let addButton = NSButton()
     let removeButton = NSButton()
     let refreshButton = NSButton()
+    let discoverSharesButton = NSButton()
     var onAddClicked: (() -> Void)?
     var onRemoveClicked: (() -> Void)?
     var onRefreshClicked: (() -> Void)?
+    var onDiscoverClicked: (() -> Void)?
 
     private let viewModel: AppViewModel
     private let errorLabel = AppKitUI.makeLabel(
@@ -684,6 +729,29 @@ private final class ShareSidebarViewController: NSViewController {
         refreshButton.action = #selector(refreshClicked)
         refreshButton.translatesAutoresizingMaskIntoConstraints = false
 
+        discoverSharesButton.title = String(localized: "Discover Shares…")
+        discoverSharesButton.image = AppKitUI.makeSymbolImage(named: "dot.radiowaves.left.and.right", pointSize: Design.Icon.caption)
+        discoverSharesButton.imagePosition = .imageLeading
+        discoverSharesButton.controlSize = .small
+        discoverSharesButton.bezelStyle = .rounded
+        discoverSharesButton.toolTip = String(localized: "Discover network servers and adopt mounted shares")
+        discoverSharesButton.setAccessibilityLabel(String(localized: "Discover Shares…"))
+        discoverSharesButton.target = self
+        discoverSharesButton.action = #selector(discoverClicked)
+        discoverSharesButton.translatesAutoresizingMaskIntoConstraints = false
+
+        let discoverContainer = NSView()
+        discoverContainer.translatesAutoresizingMaskIntoConstraints = false
+        discoverContainer.addSubview(discoverSharesButton)
+        NSLayoutConstraint.activate([
+            discoverSharesButton.leadingAnchor.constraint(equalTo: discoverContainer.leadingAnchor, constant: 8),
+            discoverSharesButton.trailingAnchor.constraint(equalTo: discoverContainer.trailingAnchor, constant: -8),
+            discoverSharesButton.topAnchor.constraint(equalTo: discoverContainer.topAnchor, constant: 6),
+            discoverSharesButton.bottomAnchor.constraint(equalTo: discoverContainer.bottomAnchor, constant: -6)
+        ])
+
+        let discoverDivider = AppKitUI.makeSeparator()
+
         let toolbar = NSView()
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         toolbar.addSubview(addButton)
@@ -710,7 +778,7 @@ private final class ShareSidebarViewController: NSViewController {
 
         errorLabel.isHidden = true
 
-        let stack = NSStackView(views: [scrollView, divider, toolbar, errorLabel])
+        let stack = NSStackView(views: [scrollView, discoverDivider, discoverContainer, divider, toolbar, errorLabel])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 0
@@ -723,6 +791,8 @@ private final class ShareSidebarViewController: NSViewController {
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             scrollView.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            discoverDivider.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            discoverContainer.widthAnchor.constraint(equalTo: stack.widthAnchor),
             divider.widthAnchor.constraint(equalTo: stack.widthAnchor),
             toolbar.widthAnchor.constraint(equalTo: stack.widthAnchor),
             errorLabel.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 8),
@@ -761,6 +831,10 @@ private final class ShareSidebarViewController: NSViewController {
 
     @objc private func refreshClicked() {
         onRefreshClicked?()
+    }
+
+    @objc private func discoverClicked() {
+        onDiscoverClicked?()
     }
 }
 
@@ -1140,10 +1214,16 @@ private final class IneligibleMountDetailViewController: NSViewController {
 @MainActor
 private final class EmptyShareDetailViewController: NSViewController {
     private let hasAdoptableMounts: Bool
+    private let onDiscover: () -> Void
     private let onAdd: () -> Void
 
-    init(hasAdoptableMounts: Bool, onAdd: @escaping () -> Void) {
+    init(
+        hasAdoptableMounts: Bool,
+        onDiscover: @escaping () -> Void,
+        onAdd: @escaping () -> Void
+    ) {
         self.hasAdoptableMounts = hasAdoptableMounts
+        self.onDiscover = onDiscover
         self.onAdd = onAdd
         super.init(nibName: nil, bundle: nil)
     }
@@ -1154,21 +1234,29 @@ private final class EmptyShareDetailViewController: NSViewController {
     }
 
     override func loadView() {
+        let discoverButton = NSButton(
+            title: String(localized: "Discover Shares…"),
+            target: self,
+            action: #selector(discoverClicked)
+        )
+        discoverButton.bezelStyle = .rounded
+        discoverButton.keyEquivalent = "\r"
+
         let addButton = NSButton(
-            title: String(localized: "Add Share"),
+            title: String(localized: "Add Manually…"),
             target: self,
             action: #selector(addClicked)
         )
         addButton.bezelStyle = .rounded
-        addButton.keyEquivalent = "\r"
 
         let empty = EmptyStateView(
             symbolName: "externaldrive.badge.plus",
             title: String(localized: "Select or Add a Network Share"),
             subtitle: hasAdoptableMounts
-                ? String(localized: "Select an active mount in the sidebar to adopt it without interrupting its connection, or click Add Share to configure one manually.")
-                : String(localized: "Configured SMB, FTP, NFS, and WebDAV shares are kept mounted automatically across drops, sleep/wake cycles, and network switches."),
-            action: addButton
+                ? String(localized: "Adopt an active mount in the sidebar, click Discover Shares… to scan your network, or add a share manually.")
+                : String(localized: "Scan your local network for SMB and WebDAV servers, or add SMB, FTP, NFS, and WebDAV shares manually."),
+            action: discoverButton,
+            secondaryAction: addButton
         )
         let root = NSView()
         root.translatesAutoresizingMaskIntoConstraints = false
@@ -1181,6 +1269,10 @@ private final class EmptyShareDetailViewController: NSViewController {
         ])
 
         self.view = root
+    }
+
+    @objc private func discoverClicked() {
+        onDiscover()
     }
 
     @objc private func addClicked() {

@@ -21,6 +21,7 @@ nonisolated final class TestShareMounting: ShareMounting, @unchecked Sendable {
         var mountStatus: Int32 = 0
         var mountedPointsOnMount: [URL] = []
         var perPathResults: [String: (status: Int32, mountPoints: [URL])] = [:]
+        var mountHandler: (@Sendable (MountCall) -> MountAttemptOutcome?)?
         var unmountSucceeds = true
         var discoveryCallCount = 0
     }
@@ -62,6 +63,10 @@ nonisolated final class TestShareMounting: ShareMounting, @unchecked Sendable {
         lock.withLock { state in
             state.perPathResults[key] = (status: status, mountPoints: mountPoints)
         }
+    }
+
+    func setMountHandler(_ handler: (@Sendable (MountCall) -> MountAttemptOutcome?)?) {
+        lock.withLock { $0.mountHandler = handler }
     }
 
     func setUnmountSucceeds(_ succeeds: Bool) {
@@ -136,11 +141,22 @@ nonisolated final class TestShareMounting: ShareMounting, @unchecked Sendable {
         password: String?,
         isGuest: Bool
     ) async -> MountAttemptOutcome {
-        lock.withLock { state in
-            state.mountCalls.append(MountCall(url: url, username: username, password: password, isGuest: isGuest))
+        let call = MountCall(url: url, username: username, password: password, isGuest: isGuest)
+        let handler = lock.withLock { state -> (@Sendable (MountCall) -> MountAttemptOutcome?)? in
+            state.mountCalls.append(call)
+            return state.mountHandler
+        }
+        let customOutcome = handler?(call)
+
+        return lock.withLock { state in
             let pathKey = ShareConfig.pathKey(for: url.path)
-            let resolved = state.perPathResults[pathKey]
-                ?? (status: state.mountStatus, mountPoints: state.mountedPointsOnMount)
+            let resolved: (status: Int32, mountPoints: [URL])
+            if let customOutcome {
+                resolved = (status: customOutcome.status, mountPoints: customOutcome.mountPoints)
+            } else {
+                resolved = state.perPathResults[pathKey]
+                    ?? (status: state.mountStatus, mountPoints: state.mountedPointsOnMount)
+            }
 
             if resolved.status == 0 {
                 for mountPoint in resolved.mountPoints {

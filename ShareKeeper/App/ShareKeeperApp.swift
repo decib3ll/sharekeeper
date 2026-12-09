@@ -32,6 +32,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             viewModel: deps.appViewModel,
             onOpenSettings: { [weak settingsController] shareID in
                 settingsController?.show(selectingShareID: shareID)
+            },
+            onOpenConfigurationAssistant: { [weak settingsController] in
+                settingsController?.showConfigurationAssistant()
             }
         )
     }

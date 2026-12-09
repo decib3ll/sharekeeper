@@ -198,7 +198,7 @@ extension MountEngine {
                     statuses[shareID] = .notMounted
                 }
             }
-            if diagnostics[shareID]?.stage != .paused {
+            if diagnostics[shareID] == nil {
                 let reasonText: String? = {
                     switch statuses[shareID] {
                     case .connected, .notMounted, .none:

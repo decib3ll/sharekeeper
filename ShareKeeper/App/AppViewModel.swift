@@ -21,6 +21,8 @@ final class AppViewModel {
 
     @ObservationIgnored private let engine: MountEngine
     @ObservationIgnored private let volumeMonitor: (any VolumeObserving)?
+    @ObservationIgnored private let serviceDiscoverer: (any ServiceDiscovering)?
+    @ObservationIgnored private let discoveryCacheStore: DiscoveryCacheStore
     @ObservationIgnored private let updateService: UpdateService?
     @ObservationIgnored private let updateSettings: UpdateSettingsStore
     @ObservationIgnored private var observationTask: Task<Void, Never>?
@@ -49,11 +51,15 @@ final class AppViewModel {
     init(
         engine: MountEngine,
         volumeMonitor: (any VolumeObserving)? = nil,
+        serviceDiscoverer: (any ServiceDiscovering)? = nil,
+        discoveryCacheStore: DiscoveryCacheStore = DiscoveryCacheStore(),
         updateService: UpdateService? = nil,
         updateSettings: UpdateSettingsStore = UpdateSettingsStore()
     ) {
         self.engine = engine
         self.volumeMonitor = volumeMonitor
+        self.serviceDiscoverer = serviceDiscoverer
+        self.discoveryCacheStore = discoveryCacheStore
         self.updateService = updateService
         self.updateSettings = updateSettings
         self.automaticUpdateChecksEnabled = updateSettings.automaticChecksEnabled
@@ -108,6 +114,7 @@ final class AppViewModel {
         updateTask = nil
         engineStartTask?.cancel()
         engineStartTask = nil
+        await serviceDiscoverer?.stop()
         await engine.stop()
     }
 
@@ -213,6 +220,67 @@ final class AppViewModel {
             password: password,
             trackedMountPointOverride: existingMountPoint
         )
+    }
+
+    // MARK: - Discovery & Configuration Assistant
+
+    var hasServiceDiscoverer: Bool { serviceDiscoverer != nil }
+
+    func discoveryEvents() -> AsyncStream<DiscoveryEvent> {
+        guard let serviceDiscoverer else {
+            return AsyncStream { continuation in
+                continuation.yield(.state(.idle))
+                continuation.finish()
+            }
+        }
+        return serviceDiscoverer.events()
+    }
+
+    func startDiscoveryScan() async {
+        await serviceDiscoverer?.start()
+    }
+
+    func stopDiscoveryScan() async {
+        await serviceDiscoverer?.stop()
+    }
+
+    func loadDiscoveryCacheEntries() async -> [DiscoveryCacheEntry] {
+        (try? await discoveryCacheStore.loadEntries()) ?? []
+    }
+
+    @discardableResult
+    func persistDiscoveryCache(liveServers: [DiscoveredServer]) async -> [DiscoveryCacheEntry] {
+        (try? await discoveryCacheStore.upsertLiveServers(liveServers)) ?? []
+    }
+
+    @discardableResult
+    func recordDiscoveredPathHints(
+        _ paths: [String],
+        for server: DiscoveredServer
+    ) async -> [DiscoveryCacheEntry] {
+        (try? await discoveryCacheStore.recordPathHints(paths, for: server)) ?? []
+    }
+
+    func enumerateSMBSharePaths(
+        for server: DiscoveredServer,
+        username: String?,
+        password: String?,
+        isGuest: Bool
+    ) async -> SMBShareEnumerationResult {
+        let result = await engine.enumerateSMBSharePaths(
+            for: server,
+            username: username,
+            password: password,
+            isGuest: isGuest
+        )
+        if case let .paths(paths) = result {
+            await recordDiscoveredPathHints(paths, for: server)
+        }
+        return result
+    }
+
+    func addBatchAssistantShares(_ entries: [AssistantBatchEntry]) async -> AssistantBatchAddResult {
+        await engine.addBatchAssistantShares(entries)
     }
 
     // MARK: - Preferences & Logs

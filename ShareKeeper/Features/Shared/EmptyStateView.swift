@@ -22,7 +22,8 @@ final class EmptyStateView: NSView {
         title: String,
         titleFont: NSFont = Design.Typography.rowTitle,
         subtitle: String,
-        action: NSButton? = nil
+        action: NSButton? = nil,
+        secondaryAction: NSButton? = nil
     ) {
         self.titleLabel = AppKitUI.makeLabel(title, font: titleFont, singleLine: true)
         self.subtitleLabel = AppKitUI.makeLabel(subtitle, color: .secondaryLabelColor)
@@ -36,16 +37,31 @@ final class EmptyStateView: NSView {
 
         subtitleLabel.alignment = .center
         subtitleLabel.textColor = .secondaryLabelColor
-        if let actionButton {
-            actionButton.translatesAutoresizingMaskIntoConstraints = false
+
+        var actionRowView: NSView?
+        if let action, let secondaryAction {
+            action.translatesAutoresizingMaskIntoConstraints = false
+            secondaryAction.translatesAutoresizingMaskIntoConstraints = false
+            let buttonRow = NSStackView(views: [action, secondaryAction])
+            buttonRow.orientation = .horizontal
+            buttonRow.alignment = .centerY
+            buttonRow.spacing = Design.Spacing.standard
+            buttonRow.translatesAutoresizingMaskIntoConstraints = false
+            actionRowView = buttonRow
+        } else if let action {
+            action.translatesAutoresizingMaskIntoConstraints = false
+            actionRowView = action
+        } else if let secondaryAction {
+            secondaryAction.translatesAutoresizingMaskIntoConstraints = false
+            actionRowView = secondaryAction
         }
 
-        let stack = NSStackView(views: [iconView, titleLabel, subtitleLabel] + (actionButton.map { [$0] } ?? []))
+        let stack = NSStackView(views: [iconView, titleLabel, subtitleLabel] + (actionRowView.map { [$0] } ?? []))
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = Design.Spacing.standard
         stack.translatesAutoresizingMaskIntoConstraints = false
-        if actionButton != nil {
+        if actionRowView != nil {
             stack.setCustomSpacing(Design.Spacing.row, after: subtitleLabel)
         }
 

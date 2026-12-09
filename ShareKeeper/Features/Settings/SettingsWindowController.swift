@@ -21,13 +21,18 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    func show(selectingShareID shareID: UUID? = nil) {
+    func show(selectingShareID shareID: UUID? = nil, openConfigurationAssistant: Bool = false) {
         if let existing = window {
             if let shareID {
                 tabController?.selectedTabViewItemIndex = 0
                 shareListViewController?.selectShare(id: shareID)
+            } else if openConfigurationAssistant {
+                tabController?.selectedTabViewItemIndex = 0
             }
             bringToFront(existing)
+            if openConfigurationAssistant {
+                shareListViewController?.presentConfigurationAssistant()
+            }
             return
         }
 
@@ -106,6 +111,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         self.shareListViewController = shareListVC
         self.window = newWindow
         bringToFront(newWindow)
+        if openConfigurationAssistant {
+            shareListVC.presentConfigurationAssistant()
+        }
+    }
+
+    func showConfigurationAssistant() {
+        show(selectingShareID: nil, openConfigurationAssistant: true)
     }
 
     /// Brings an already-created Settings window back to the front.

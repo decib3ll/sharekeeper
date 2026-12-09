@@ -396,28 +396,320 @@ extension MountEngine {
         return .success
     }
 
+    // MARK: - Configuration Assistant Batch Add
+
+    /// Tests must already have run on each entry before calling. Serializes the commit phase
+    /// through `ReconciliationGate.runExclusive` so batch additions cannot race an active
+    /// reconciliation pass, then reconciles newly added active shares once outside the gate.
+    func addBatchAssistantShares(_ entries: [AssistantBatchEntry]) async -> AssistantBatchAddResult {
+        await acquireConfigurationMutationLock()
+        defer { releaseConfigurationMutationLock() }
+        await loadInitialStateIfNeeded()
+
+        guard !entries.isEmpty else {
+            return AssistantBatchAddResult(outcomes: [])
+        }
+
+        let (result, shouldReconcile) = await reconciliationGate.runExclusive {
+            await self.performBatchAssistantCommit(entries)
+        }
+
+        if shouldReconcile {
+            await reconcileAndMount(forceRetry: true)
+        }
+        return result
+    }
+
+    private func performBatchAssistantCommit(
+        _ entries: [AssistantBatchEntry]
+    ) async -> (result: AssistantBatchAddResult, shouldReconcile: Bool) {
+        let mountedVolumes = entries.contains(where: { $0.adoptedMountPoint != nil })
+            ? await mounter.discoverMountedNetworkVolumes()
+            : []
+
+        var updatedShares = shares
+        var outcomesByIndex: [Int: AssistantBatchItemOutcome] = [:]
+        var stagedAdditions: [(
+            index: Int,
+            entry: AssistantBatchEntry,
+            share: ShareConfig,
+            activeVolume: MountedVolumeInfo?
+        )] = []
+        var savedPasswordShareIDs: [UUID] = []
+
+        for (index, entry) in entries.enumerated() {
+            let standardizedMountPoint = entry.adoptedMountPoint?.standardizedFileURL
+            let activeVolume: MountedVolumeInfo? = standardizedMountPoint.flatMap { mountPoint in
+                mountedVolumes.first { volume in
+                    volume.url.standardizedFileURL == mountPoint
+                        && volume.matchesProtocol(entry.share.protocolType)
+                }
+            }
+
+            if let duplicate = findDuplicateShare(
+                for: entry.share,
+                adoptedMountPoint: standardizedMountPoint,
+                activeVolume: activeVolume,
+                among: updatedShares
+            ) {
+                appendLog(
+                    shareName: entry.share.effectiveDisplayName,
+                    protocolLabel: entry.share.protocolType.shortBadge,
+                    level: .warning,
+                    message: String(localized: "Rejected duplicate destination already used by \(duplicate.effectiveDisplayName).")
+                )
+                outcomesByIndex[index] = AssistantBatchItemOutcome(
+                    id: entry.share.id,
+                    share: entry.share,
+                    disposition: .skippedDuplicate(existingDisplayName: duplicate.effectiveDisplayName)
+                )
+                continue
+            }
+
+            var shareToPersist = entry.share
+            if !entry.testResult.success {
+                shareToPersist.isAutoReconnectPaused = true
+            }
+
+            do {
+                if shareToPersist.isGuestOrAnonymous {
+                    try keychain.deletePassword(for: shareToPersist.id)
+                } else if let password = entry.password, !password.isEmpty {
+                    try keychain.savePassword(password, for: shareToPersist.id)
+                    savedPasswordShareIDs.append(shareToPersist.id)
+                }
+            } catch {
+                appendLog(
+                    shareName: shareToPersist.effectiveDisplayName,
+                    protocolLabel: shareToPersist.protocolType.shortBadge,
+                    level: .error,
+                    message: String(localized: "Keychain save failed: \(error.localizedDescription)")
+                )
+                outcomesByIndex[index] = AssistantBatchItemOutcome(
+                    id: shareToPersist.id,
+                    share: shareToPersist,
+                    disposition: .failed(message: error.localizedDescription)
+                )
+                continue
+            }
+
+            updatedShares.append(shareToPersist)
+            stagedAdditions.append((
+                index: index,
+                entry: entry,
+                share: shareToPersist,
+                activeVolume: activeVolume
+            ))
+        }
+
+        guard !stagedAdditions.isEmpty else {
+            let orderedOutcomes = entries.indices.compactMap { outcomesByIndex[$0] }
+            return (AssistantBatchAddResult(outcomes: orderedOutcomes), false)
+        }
+
+        if let error = await persistShares(updatedShares) {
+            for shareID in savedPasswordShareIDs {
+                try? keychain.deletePassword(for: shareID)
+            }
+            for staged in stagedAdditions {
+                outcomesByIndex[staged.index] = AssistantBatchItemOutcome(
+                    id: staged.share.id,
+                    share: staged.share,
+                    disposition: .failed(message: error)
+                )
+            }
+            let orderedOutcomes = entries.indices.compactMap { outcomesByIndex[$0] }
+            return (AssistantBatchAddResult(outcomes: orderedOutcomes), false)
+        }
+
+        shares = updatedShares
+        var needsReconciliation = false
+
+        for staged in stagedAdditions {
+            let share = staged.share
+            await resetBackoff(for: share.id)
+            manuallyUnmountedShareIDs.remove(share.id)
+            sharesPendingRecoveryAlert.remove(share.id)
+
+            if !staged.entry.testResult.success {
+                statuses[share.id] = .notMounted
+                let safeDiagnostic = DiagnosticRedactor.redact(
+                    Self.resolvedBatchFailureDiagnostic(for: share, testResult: staged.entry.testResult)
+                )
+                recordDiagnostic(
+                    safeDiagnostic,
+                    for: share,
+                    logLevel: .warning,
+                    logMessage: String(localized: "Added paused after connection test failed: \(safeDiagnostic.summary)"),
+                    forceLog: true
+                )
+                appendLog(
+                    shareName: share.effectiveDisplayName,
+                    protocolLabel: share.protocolType.shortBadge,
+                    level: .info,
+                    message: String(localized: "Added share paused for automatic reconnect."),
+                    shareID: share.id,
+                    category: .configuration
+                )
+                let summaryReason = safeDiagnostic.summary.isEmpty
+                    ? safeDiagnostic.stage.defaultSummary
+                    : safeDiagnostic.summary
+                outcomesByIndex[staged.index] = AssistantBatchItemOutcome(
+                    id: share.id,
+                    share: share,
+                    disposition: .addedPaused(stage: safeDiagnostic.stage, reason: summaryReason)
+                )
+            } else if let adoptedMountPoint = staged.entry.adoptedMountPoint {
+                let standardizedMountPoint = adoptedMountPoint.standardizedFileURL
+                let targetPaths = share.targetPaths
+                var adoptedPerPath: [String: URL] = [:]
+                for (pathIndex, path) in targetPaths.enumerated() {
+                    let key = ShareConfig.pathKey(for: path)
+                    let trackedOverride: URL? = (pathIndex == 0) ? staged.activeVolume?.url : nil
+                    if let matched = mounter.matchingVolume(
+                        for: share,
+                        sharePath: path,
+                        trackedMountPoint: trackedOverride,
+                        among: mountedVolumes
+                    ) {
+                        adoptedPerPath[key] = matched.url.standardizedFileURL
+                    }
+                }
+                if adoptedPerPath.isEmpty, let activeVolume = staged.activeVolume {
+                    let primaryKey = ShareConfig.pathKey(for: targetPaths[0])
+                    adoptedPerPath[primaryKey] = activeVolume.url.standardizedFileURL
+                }
+
+                if !adoptedPerPath.isEmpty {
+                    previouslyConnectedShareIDs.insert(share.id)
+                    trackedMountPoints[share.id] = adoptedPerPath
+
+                    for path in targetPaths {
+                        let key = ShareConfig.pathKey(for: path)
+                        if let resolved = adoptedPerPath[key] {
+                            appendLog(
+                                shareName: share.effectiveDisplayName,
+                                protocolLabel: share.protocolType.shortBadge,
+                                level: .success,
+                                message: String(localized: "Adopted active mount at \(resolved.path)."),
+                                shareID: share.id,
+                                category: .connection
+                            )
+                        }
+                    }
+
+                    if adoptedPerPath.count == targetPaths.count {
+                        let primaryKey = ShareConfig.pathKey(for: targetPaths[0])
+                        let primaryMountPoint = adoptedPerPath[primaryKey] ?? adoptedPerPath.values.first ?? standardizedMountPoint
+                        statuses[share.id] = .connected(mountPoint: primaryMountPoint)
+                        recordConnectionSuccess(for: share)
+                    } else {
+                        statuses[share.id] = .notMounted
+                        needsReconciliation = true
+                    }
+                } else {
+                    trackedMountPoints.removeValue(forKey: share.id)
+                    statuses[share.id] = .notMounted
+                    clearDiagnostic(for: share.id)
+                    appendLog(
+                        shareName: share.effectiveDisplayName,
+                        protocolLabel: share.protocolType.shortBadge,
+                        level: .info,
+                        message: String(localized: "Adopted share configuration; previous mount at \(standardizedMountPoint.path) is no longer active and will be reconnected."),
+                        shareID: share.id,
+                        category: .configuration
+                    )
+                    needsReconciliation = true
+                }
+
+                outcomesByIndex[staged.index] = AssistantBatchItemOutcome(
+                    id: share.id,
+                    share: share,
+                    disposition: .addedActive
+                )
+            } else {
+                statuses[share.id] = .notMounted
+                clearDiagnostic(for: share.id)
+                appendLog(
+                    shareName: share.effectiveDisplayName,
+                    protocolLabel: share.protocolType.shortBadge,
+                    level: .info,
+                    message: String(localized: "Added new share configuration."),
+                    shareID: share.id,
+                    category: .configuration
+                )
+                needsReconciliation = true
+                outcomesByIndex[staged.index] = AssistantBatchItemOutcome(
+                    id: share.id,
+                    share: share,
+                    disposition: .addedActive
+                )
+            }
+        }
+
+        publishSnapshot()
+        let orderedOutcomes = entries.indices.compactMap { outcomesByIndex[$0] }
+        return (AssistantBatchAddResult(outcomes: orderedOutcomes), needsReconciliation)
+    }
+
+    private static func resolvedBatchFailureDiagnostic(
+        for share: ShareConfig,
+        testResult: ConnectionTestResult
+    ) -> ConnectionDiagnostic {
+        if let diagnostic = testResult.diagnostic {
+            if diagnostic.shareID == share.id {
+                return diagnostic
+            }
+            return ConnectionDiagnostic(
+                shareID: share.id,
+                timestamp: diagnostic.timestamp,
+                stage: diagnostic.stage,
+                statusCode: diagnostic.statusCode,
+                summary: diagnostic.summary,
+                nextStep: diagnostic.nextStep,
+                isTransient: diagnostic.isTransient
+            )
+        }
+        let stage = testResult.failureStage ?? .unknown
+        let summary = testResult.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ConnectionDiagnostic(
+            shareID: share.id,
+            stage: stage,
+            summary: summary.isEmpty ? stage.defaultSummary : summary,
+            nextStep: stage.defaultNextStep,
+            isTransient: stage != .configuration
+                && stage != .authentication
+                && stage != .authorization
+                && stage != .sharePath
+                && stage != .protocolSupport
+        )
+    }
+
     private func findDuplicateShare(
         for share: ShareConfig,
-        adoptedMountPoint: URL,
-        activeVolume: MountedVolumeInfo?
+        adoptedMountPoint: URL?,
+        activeVolume: MountedVolumeInfo?,
+        among candidateShares: [ShareConfig]? = nil
     ) -> ShareConfig? {
+        let pool = candidateShares ?? shares
         let candidateKeys = Set(share.destinationKeys)
-        if let keyMatch = shares.first(where: {
+        if let keyMatch = pool.first(where: {
             $0.id != share.id && !Set($0.destinationKeys).isDisjoint(with: candidateKeys)
         }) {
             return keyMatch
         }
 
-        if let trackedMatch = shares.first(where: { existing in
-            existing.id != share.id && (trackedMountPoints[existing.id]?.values.contains {
-                $0.standardizedFileURL == adoptedMountPoint
-            } ?? false)
-        }) {
+        if let adoptedMountPoint,
+           let trackedMatch = pool.first(where: { existing in
+               existing.id != share.id && (trackedMountPoints[existing.id]?.values.contains {
+                   $0.standardizedFileURL == adoptedMountPoint
+               } ?? false)
+           }) {
             return trackedMatch
         }
 
         if let activeVolume,
-           let volumeMatch = shares.first(where: { existing in
+           let volumeMatch = pool.first(where: { existing in
                existing.id != share.id
                    && !existing.isServerRoot
                    && existing.normalizedSharePaths.contains { path in
@@ -448,7 +740,9 @@ extension MountEngine {
         guard !mountURLs.isEmpty, mountURLs.count == targetPaths.count else {
             return ConnectionTestResult(
                 success: false,
-                message: String(localized: "Invalid host or share path for \(share.protocolType.displayName).")
+                message: String(localized: "Invalid host or share path for \(share.protocolType.displayName)."),
+                failureStage: .configuration,
+                diagnostic: DiagnosticClassifier.classifyConfigurationFailure(for: share)
             )
         }
 
@@ -467,9 +761,16 @@ extension MountEngine {
             let currentSSID = await networkMonitor.currentWiFiSSID()
             if currentSSID != requiredSSID {
                 let currentText = currentSSID ?? String(localized: "Unavailable / Different Network")
+                let diagnostic = DiagnosticClassifier.classifyWiFiFilterMismatch(
+                    for: share,
+                    requiredSSID: requiredSSID,
+                    currentSSID: currentSSID
+                )
                 return ConnectionTestResult(
                     success: false,
-                    message: String(localized: "Wi-Fi SSID mismatch (required “\(requiredSSID)”, current: \(currentText)).")
+                    message: String(localized: "Wi-Fi SSID mismatch (required “\(requiredSSID)”, current: \(currentText))."),
+                    failureStage: .wifiFilter,
+                    diagnostic: diagnostic
                 )
             }
         }
@@ -481,7 +782,9 @@ extension MountEngine {
             let diagnostic = DiagnosticClassifier.classifyDNSFailure(dnsOutcome, for: share)
             return ConnectionTestResult(
                 success: false,
-                message: "\(diagnostic.summary) \(diagnostic.nextStep)"
+                message: "\(diagnostic.summary) \(diagnostic.nextStep)",
+                failureStage: diagnostic.stage,
+                diagnostic: diagnostic
             )
         }
 
@@ -490,7 +793,9 @@ extension MountEngine {
             let diagnostic = DiagnosticClassifier.classifyLocalNetworkOffline(for: share)
             return ConnectionTestResult(
                 success: false,
-                message: "\(diagnostic.summary) \(diagnostic.nextStep)"
+                message: "\(diagnostic.summary) \(diagnostic.nextStep)",
+                failureStage: diagnostic.stage,
+                diagnostic: diagnostic
             )
         }
 
@@ -503,7 +808,9 @@ extension MountEngine {
             let diagnostic = DiagnosticClassifier.classifyHostUnreachable(for: share)
             return ConnectionTestResult(
                 success: false,
-                message: "\(diagnostic.summary) \(diagnostic.nextStep)"
+                message: "\(diagnostic.summary) \(diagnostic.nextStep)",
+                failureStage: diagnostic.stage,
+                diagnostic: diagnostic
             )
         }
 
@@ -514,6 +821,8 @@ extension MountEngine {
         var temporaryMountPoints: [URL] = []
         var alreadyMountedPaths: [String] = []
         var failureMessage: String?
+        var failureStage: ConnectionFailureStage?
+        var failureDiagnostic: ConnectionDiagnostic?
 
         for (index, path) in targetPaths.enumerated() {
             let key = ShareConfig.pathKey(for: path)
@@ -532,6 +841,14 @@ extension MountEngine {
                     continue
                 }
                 if trackedMountPointOverride != nil || trackedMountPoints[share.id]?[key] != nil {
+                    failureStage = .unknown
+                    failureDiagnostic = ConnectionDiagnostic(
+                        shareID: share.id,
+                        stage: .unknown,
+                        summary: String(localized: "Server is reachable, but the active mount at \(existing.url.path) did not respond."),
+                        nextStep: ConnectionFailureStage.unknown.defaultNextStep,
+                        isTransient: true
+                    )
                     failureMessage = String(localized: "Server is reachable, but the active mount at \(existing.url.path) did not respond.")
                     break
                 }
@@ -546,6 +863,14 @@ extension MountEngine {
             )
 
             if NetFSStatus.isCancellation(outcome.status) {
+                failureStage = .cancelled
+                failureDiagnostic = DiagnosticClassifier.classifyNetFSFailure(
+                    status: outcome.status,
+                    isGuest: share.isGuestOrAnonymous,
+                    formattedMessage: ConnectionFailureStage.cancelled.defaultSummary,
+                    share: share,
+                    targetPath: path
+                )
                 failureMessage = String(localized: "Connection test was canceled.")
                 break
             }
@@ -569,6 +894,8 @@ extension MountEngine {
                     share: share,
                     targetPath: path
                 )
+                failureStage = diagnostic.stage
+                failureDiagnostic = diagnostic
                 if targetPaths.count > 1 && !path.isEmpty {
                     failureMessage = String(localized: "Mount failed for “\(path)”: \(errorText). \(diagnostic.nextStep)")
                 } else {
@@ -585,7 +912,12 @@ extension MountEngine {
         }
 
         if let failureMessage {
-            return ConnectionTestResult(success: false, message: failureMessage)
+            return ConnectionTestResult(
+                success: false,
+                message: failureMessage,
+                failureStage: failureStage,
+                diagnostic: failureDiagnostic
+            )
         }
 
         if targetPaths.count == 1 {
@@ -605,5 +937,159 @@ extension MountEngine {
             success: true,
             message: String(localized: "Reachable on port \(targetPort) and verified all \(targetPaths.count) paths cleanly via \(share.protocolType.displayName).")
         )
+    }
+
+    // MARK: - Discovery Share Path Enumeration
+
+    /// Probes a discovered SMB server using its server-only URL (`smb://host/`) so macOS NetFS
+    /// opens the native share picker, captures the user-selected share path(s), and unmounts any
+    /// temporary mount created solely for the picker probe.
+    func enumerateSMBSharePaths(
+        for server: DiscoveredServer,
+        username: String?,
+        password: String?,
+        isGuest: Bool
+    ) async -> SMBShareEnumerationResult {
+        guard server.protocolType == .smb,
+              let serverURL = server.protocolType.buildMountURL(
+                host: server.host,
+                port: server.effectivePort,
+                sharePath: ""
+              ) else {
+            return .failure(
+                stage: .configuration,
+                message: String(localized: "Could not build an SMB server URL for \(server.host).")
+            )
+        }
+
+        let syntheticShare = ShareConfig(
+            displayName: server.displayTitle,
+            protocolType: .smb,
+            host: server.host,
+            portOverride: server.portOverride,
+            sharePath: "",
+            username: username ?? "",
+            isGuestOrAnonymous: isGuest
+        )
+
+        let targetHost = syntheticShare.normalizedHost
+        let dnsOutcome = await networkMonitor.resolveHost(targetHost, timeoutSeconds: 2.0)
+        guard dnsOutcome.isResolved else {
+            let diagnostic = DiagnosticClassifier.classifyDNSFailure(dnsOutcome, for: syntheticShare)
+            return .failure(stage: diagnostic.stage, message: "\(diagnostic.summary) \(diagnostic.nextStep)")
+        }
+
+        if let pathSnapshot = await networkMonitor.currentPathSnapshot() ?? lastNetworkSnapshot,
+           !pathSnapshot.isSatisfied {
+            let diagnostic = DiagnosticClassifier.classifyLocalNetworkOffline(for: syntheticShare)
+            return .failure(stage: diagnostic.stage, message: "\(diagnostic.summary) \(diagnostic.nextStep)")
+        }
+
+        let reachable = await networkMonitor.isTCPReachable(
+            host: targetHost,
+            port: syntheticShare.effectivePort,
+            timeoutSeconds: 2.0
+        )
+        guard reachable else {
+            let diagnostic = DiagnosticClassifier.classifyHostUnreachable(for: syntheticShare)
+            return .failure(stage: diagnostic.stage, message: "\(diagnostic.summary) \(diagnostic.nextStep)")
+        }
+
+        let previouslyMounted = await mounter.discoverMountedNetworkVolumes()
+        let cleanedUser = isGuest ? nil : username?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedUser = cleanedUser.flatMap { $0.isEmpty ? nil : $0 }
+        let resolvedPassword: String? = (isGuest || resolvedUser == nil && (password?.isEmpty ?? true)) ? nil : password
+
+        let outcome = await mounter.mountShare(
+            url: serverURL,
+            username: resolvedUser,
+            password: resolvedPassword,
+            isGuest: isGuest
+        )
+
+        if NetFSStatus.isCancellation(outcome.status) {
+            return .cancelled
+        }
+
+        guard outcome.status == 0 else {
+            let errorText = mounter.formatMountError(outcome.status, isGuest: isGuest)
+            let diagnostic = DiagnosticClassifier.classifyNetFSFailure(
+                status: outcome.status,
+                isGuest: isGuest,
+                formattedMessage: errorText,
+                share: syntheticShare,
+                targetPath: ""
+            )
+            return .failure(
+                stage: diagnostic.stage,
+                message: "\(errorText). \(diagnostic.nextStep)"
+            )
+        }
+
+        let afterMounted = await mounter.discoverMountedNetworkVolumes()
+        let previousURLs = Set(previouslyMounted.map { $0.url.standardizedFileURL })
+        var extractedPaths: [String] = []
+        var temporaryMountPoints: [URL] = []
+
+        for rawMountPoint in outcome.mountPoints {
+            let standardized = rawMountPoint.standardizedFileURL
+            if !previousURLs.contains(standardized), !temporaryMountPoints.contains(standardized) {
+                temporaryMountPoints.append(standardized)
+            }
+            let volume = afterMounted.first { $0.url.standardizedFileURL == standardized }
+            if let extracted = Self.extractSMBSharePath(from: volume, mountPoint: standardized) {
+                extractedPaths.append(extracted)
+            }
+        }
+
+        for tempMount in temporaryMountPoints {
+            _ = await mounter.unmountVolume(at: tempMount, forceOnFailure: false)
+        }
+
+        let normalizedPaths = DiscoveryKey.normalizePathHints(extractedPaths)
+        guard !normalizedPaths.isEmpty else {
+            return .failure(
+                stage: .sharePath,
+                message: String(localized: "No SMB share path was returned by the share picker. Enter the share name manually.")
+            )
+        }
+
+        return .paths(normalizedPaths)
+    }
+
+    private static func extractSMBSharePath(from volume: MountedVolumeInfo?, mountPoint: URL) -> String? {
+        if let remountPath = volume?.remountURL?.path {
+            let clean = ShareProtocol.normalizeSharePathInput(remountPath)
+            if !clean.isEmpty {
+                return clean
+            }
+        }
+        if let fromLocation = volume?.mountFromLocation {
+            let trimmed = fromLocation.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.contains("://"), let url = URL(string: trimmed) {
+                let clean = ShareProtocol.normalizeSharePathInput(url.path)
+                if !clean.isEmpty {
+                    return clean
+                }
+            } else if trimmed.hasPrefix("//") {
+                let withoutSlashes = trimmed.dropFirst(2)
+                if let slashIndex = withoutSlashes.firstIndex(of: "/") {
+                    let rawPath = String(withoutSlashes[withoutSlashes.index(after: slashIndex)...])
+                    let decoded = rawPath.removingPercentEncoding ?? rawPath
+                    let clean = ShareProtocol.normalizeSharePathInput(decoded)
+                    if !clean.isEmpty {
+                        return clean
+                    }
+                }
+            }
+        }
+        if let volumeName = volume?.volumeName {
+            let clean = ShareProtocol.normalizeSharePathInput(volumeName)
+            if !clean.isEmpty {
+                return clean
+            }
+        }
+        let fallback = ShareProtocol.normalizeSharePathInput(mountPoint.lastPathComponent)
+        return fallback.isEmpty ? nil : fallback
     }
 }
