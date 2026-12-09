@@ -11,7 +11,21 @@
     ],
   },
   "files": [
-    { "kind": "folder", "path": "ShareKeeper", "target-membership": [ "ShareKeeper" ] },
+    {
+      "kind": "folder",
+      "path": "ShareKeeper",
+      "target-membership": [
+        "ShareKeeper",
+      ],
+      "membership-exceptions": [
+        {
+          "target": "ShareKeeper",
+          "exclusions": [
+            "Info.plist",
+          ],
+        },
+      ],
+    },
     { "kind": "folder", "path": "ShareKeeperTests", "target-membership": [ "ShareKeeperTests" ] },
     {
       "kind": "group",
@@ -38,12 +52,13 @@
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_IDENTITY": "ShareKeeper Signing",
         "CODE_SIGN_STYLE": "Manual",
-        "CURRENT_PROJECT_VERSION": "1",
+        "CURRENT_PROJECT_VERSION": "2",
         "ENABLE_APP_SANDBOX": "NO",
         "ENABLE_DEBUG_DYLIB": "NO",
         "ENABLE_HARDENED_RUNTIME": "YES",
         "ENABLE_PREVIEWS": "YES",
         "GENERATE_INFOPLIST_FILE": "YES",
+        "INFOPLIST_FILE": "ShareKeeper/Info.plist",
         "INFOPLIST_KEY_CFBundleDisplayName": "ShareKeeper",
         "INFOPLIST_KEY_LSApplicationCategoryType": "public.app-category.utilities",
         "INFOPLIST_KEY_LSUIElement": "YES",
@@ -53,7 +68,7 @@
         "LD_RUNPATH_SEARCH_PATHS": "@executable_path/Frameworks",
         "LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]": "@executable_path/../Frameworks",
         "MACOSX_DEPLOYMENT_TARGET": "27.0",
-        "MARKETING_VERSION": "1.0.0",
+        "MARKETING_VERSION": "1.1.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "org.codeberg.bell.sharekeeper",
         "PRODUCT_NAME": "ShareKeeper",
         "SDKROOT": "macosx",
@@ -88,7 +103,7 @@
         "GENERATE_INFOPLIST_FILE": "YES",
         "IPHONEOS_DEPLOYMENT_TARGET": "27.2",
         "MACOSX_DEPLOYMENT_TARGET": "27.0",
-        "MARKETING_VERSION": "1.0",
+        "MARKETING_VERSION": "1.1.0",
         "PRODUCT_BUNDLE_IDENTIFIER": "org.codeberg.bell.ShareKeeperTests",
         "PRODUCT_NAME": "$(TARGET_NAME)",
         "SDKROOT": "macosx",

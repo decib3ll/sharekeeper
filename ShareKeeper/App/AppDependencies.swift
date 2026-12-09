@@ -27,9 +27,21 @@ final class AppDependencies {
             notificationManager: notificationManager,
             eventHistoryStore: eventHistoryStore
         )
+        // Stat the Caskroom receipts once per launch; the update service only consumes the value.
+        let buildMetadata = AppBuildMetadata.current
+        let installSource = InstallSourceDetector().detect(forChannel: buildMetadata.channel)
+        let updateSettings = UpdateSettingsStore()
+        let updateService = UpdateService(
+            metadata: buildMetadata,
+            installSource: installSource,
+            transport: URLSessionUpdateTransport(),
+            settings: updateSettings
+        )
         let appViewModel = AppViewModel(
             engine: mountEngine,
-            volumeMonitor: WorkspaceVolumeMonitor()
+            volumeMonitor: WorkspaceVolumeMonitor(),
+            updateService: updateService,
+            updateSettings: updateSettings
         )
 
         self.configStore = configStore

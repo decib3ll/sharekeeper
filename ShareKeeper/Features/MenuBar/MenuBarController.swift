@@ -81,6 +81,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             },
             onDismiss: { [weak self] in
                 self?.closePopover()
+            },
+            onShowUpdate: { [weak self] in
+                self?.showUpdateDialog()
             }
         )
         newPopover.contentViewController = contentVC
@@ -91,6 +94,19 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     private func closePopover() {
         popover?.performClose(nil)
+    }
+
+    /// Passive badge click: an automatic check already found a release, so just present the
+    /// same dialog the Settings pane uses (no window exists once the popover closes).
+    private func showUpdateDialog() {
+        guard let release = viewModel.availableUpdate else { return }
+        closePopover()
+        Task { @MainActor [viewModel] in
+            await UpdateDialog.present(
+                .available(release),
+                installSource: viewModel.updateContext?.installSource ?? .manual
+            )
+        }
     }
 
     func popoverDidClose(_ notification: Notification) {
@@ -119,6 +135,7 @@ private final class MenuBarPopoverViewController: NSViewController {
     private let viewModel: AppViewModel
     private let onOpenSettings: (UUID?) -> Void
     private let onDismiss: () -> Void
+    private let onShowUpdate: () -> Void
     private var tracker: ObservationTracker?
     private var countdownTask: Task<Void, Never>?
     private var lastRowSignature: [ShareRowSignature] = []
@@ -132,6 +149,9 @@ private final class MenuBarPopoverViewController: NSViewController {
     )
     private let mountAllButton = NSButton(title: String(localized: "Mount All"), target: nil, action: nil)
     private let mountAllSpinner = NSProgressIndicator()
+
+    /// Passive "Update available (x.y.z)" chip shown only when an automatic check found one.
+    private let updateBadgeButton = NSButton(title: "", target: nil, action: nil)
 
     private let contentContainer = NSView()
     private lazy var emptyStateView: EmptyStateView = {
@@ -160,11 +180,13 @@ private final class MenuBarPopoverViewController: NSViewController {
     init(
         viewModel: AppViewModel,
         onOpenSettings: @escaping (UUID?) -> Void,
-        onDismiss: @escaping () -> Void
+        onDismiss: @escaping () -> Void,
+        onShowUpdate: @escaping () -> Void
     ) {
         self.viewModel = viewModel
         self.onOpenSettings = onOpenSettings
         self.onDismiss = onDismiss
+        self.onShowUpdate = onShowUpdate
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -219,7 +241,10 @@ private final class MenuBarPopoverViewController: NSViewController {
         super.viewDidLoad()
         render()
         tracker = ObservationTracker(
-            read: { [weak viewModel] in _ = viewModel?.snapshot },
+            read: { [weak viewModel] in
+                _ = viewModel?.snapshot
+                _ = viewModel?.availableUpdate
+            },
             onChange: { [weak self] in self?.render() }
         )
     }
@@ -340,13 +365,29 @@ private final class MenuBarPopoverViewController: NSViewController {
         quitButton.keyEquivalentModifierMask = .command
         quitButton.translatesAutoresizingMaskIntoConstraints = false
 
+        updateBadgeButton.isBordered = false
+        updateBadgeButton.controlSize = .small
+        updateBadgeButton.image = AppKitUI.makeSymbol(named: "arrow.down.circle.fill", pointSize: Design.Icon.caption)
+        updateBadgeButton.imagePosition = .imageLeading
+        updateBadgeButton.contentTintColor = .statusWarning
+        updateBadgeButton.font = Design.Typography.secondary
+        updateBadgeButton.target = self
+        updateBadgeButton.action = #selector(updateBadgeClicked)
+        updateBadgeButton.translatesAutoresizingMaskIntoConstraints = false
+        updateBadgeButton.isHidden = true
+
         footer.addSubview(settingsButton)
+        footer.addSubview(updateBadgeButton)
         footer.addSubview(quitButton)
 
         NSLayoutConstraint.activate([
             settingsButton.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 14),
             settingsButton.topAnchor.constraint(equalTo: footer.topAnchor, constant: 10),
             settingsButton.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -10),
+
+            updateBadgeButton.leadingAnchor.constraint(equalTo: settingsButton.trailingAnchor, constant: Design.Spacing.standard),
+            updateBadgeButton.centerYAnchor.constraint(equalTo: settingsButton.centerYAnchor),
+            updateBadgeButton.trailingAnchor.constraint(lessThanOrEqualTo: quitButton.leadingAnchor, constant: -Design.Spacing.standard),
 
             quitButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -14),
             quitButton.centerYAnchor.constraint(equalTo: settingsButton.centerYAnchor)
@@ -357,6 +398,13 @@ private final class MenuBarPopoverViewController: NSViewController {
 
     private func render() {
         networkSummaryLabel.stringValue = viewModel.networkSummary
+
+        if let release = viewModel.availableUpdate {
+            updateBadgeButton.title = String(localized: "Update available (\(release.displayVersion))")
+            updateBadgeButton.isHidden = false
+        } else {
+            updateBadgeButton.isHidden = true
+        }
 
         let isEmpty = viewModel.shares.isEmpty
         let isChecking = viewModel.isCheckingAll
@@ -534,6 +582,10 @@ private final class MenuBarPopoverViewController: NSViewController {
 
     @objc private func openSettingsClicked() {
         onOpenSettings(nil)
+    }
+
+    @objc private func updateBadgeClicked() {
+        onShowUpdate()
     }
 
     @objc private func quitClicked() {

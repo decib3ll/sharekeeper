@@ -32,6 +32,7 @@ nonisolated enum AppLog {
     static let notifications = Logger(subsystem: subsystem, category: "notifications")
     static let keychain = Logger(subsystem: subsystem, category: "keychain")
     static let settings = Logger(subsystem: subsystem, category: "settings")
+    static let updates = Logger(subsystem: subsystem, category: "updates")
 
     /// Used for performance intervals around reconciliation and mount work.
     static let signposter = OSSignposter(subsystem: subsystem, category: "performance")

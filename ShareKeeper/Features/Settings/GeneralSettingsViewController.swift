@@ -1,4 +1,5 @@
 import AppKit
+import os
 import ServiceManagement
 import UniformTypeIdentifiers
 
@@ -10,6 +11,7 @@ final class GeneralSettingsViewController: NSViewController {
     private var tracker: ObservationTracker?
     private var activationTask: Task<Void, Never>?
     private var activeTransferTask: Task<Void, Never>?
+    private var activeUpdateTask: Task<Void, Never>?
 
     private let developerURL = URL(string: "https://codeberg.org/bell")
 
@@ -26,6 +28,21 @@ final class GeneralSettingsViewController: NSViewController {
     private let intervalSegmented = NSSegmentedControl()
     private let networkSummaryLabel = AppKitUI.makeLabel("", singleLine: true)
     private let mountAllButton = NSButton(title: String(localized: "Mount All"), target: nil, action: nil)
+
+    private let automaticUpdatesSwitch = NSSwitch()
+    private let checkForUpdatesButton = NSButton(title: String(localized: "Check for Updates"), target: nil, action: nil)
+    private let updateLastCheckedLabel = AppKitUI.makeLabel(
+        "",
+        font: Design.Typography.secondary,
+        color: .secondaryLabelColor,
+        singleLine: true
+    )
+    private let updatesDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter
+    }()
 
     private var configurationSection: SettingsSectionView?
     private let exportConfigButton = NSButton(title: String(localized: "Export Configuration…"), target: nil, action: nil)
@@ -68,6 +85,7 @@ final class GeneralSettingsViewController: NSViewController {
 
     deinit {
         activeTransferTask?.cancel()
+        activeUpdateTask?.cancel()
         activationTask?.cancel()
         tracker?.cancel()
     }
@@ -141,6 +159,8 @@ final class GeneralSettingsViewController: NSViewController {
         stopTrackingAppActivation(in: &activationTask)
         activeTransferTask?.cancel()
         activeTransferTask = nil
+        activeUpdateTask?.cancel()
+        activeUpdateTask = nil
         if isTransferInProgress {
             isTransferInProgress = false
             transferStatusText = nil
@@ -423,6 +443,35 @@ final class GeneralSettingsViewController: NSViewController {
             section.addLabeledRow(title: String(localized: "Website"), control: linkButton)
         }
 
+        automaticUpdatesSwitch.controlSize = .small
+        automaticUpdatesSwitch.target = self
+        automaticUpdatesSwitch.action = #selector(automaticUpdatesToggled)
+        section.addLabeledRow(
+            title: String(localized: "Automatically check for updates"),
+            control: automaticUpdatesSwitch
+        )
+
+        let updatesCaption = AppKitUI.makeLabel(
+            String(localized: "When on, ShareKeeper sends one anonymous HTTPS request per day to Codeberg (GitHub as fallback) to compare release versions. No identifiers or share data are sent."),
+            font: Design.Typography.secondary,
+            color: .secondaryLabelColor
+        )
+        updatesCaption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        section.addRow(updatesCaption)
+
+        checkForUpdatesButton.bezelStyle = .rounded
+        checkForUpdatesButton.target = self
+        checkForUpdatesButton.action = #selector(checkForUpdatesClicked)
+        checkForUpdatesButton.setContentHuggingPriority(.required, for: .horizontal)
+        updateLastCheckedLabel.setContentHuggingPriority(.required, for: .horizontal)
+        let updatesControls = NSStackView(views: [updateLastCheckedLabel, checkForUpdatesButton])
+        updatesControls.orientation = .horizontal
+        updatesControls.spacing = Design.Spacing.wide
+        section.addLabeledRow(
+            title: String(localized: "Last checked"),
+            control: updatesControls
+        )
+
         return section
     }
 
@@ -438,6 +487,13 @@ final class GeneralSettingsViewController: NSViewController {
         let transferControlsEnabled = !isTransferInProgress && !hasAttachedSheet
         exportConfigButton.isEnabled = transferControlsEnabled
         importConfigButton.isEnabled = transferControlsEnabled
+
+        automaticUpdatesSwitch.state = viewModel.automaticUpdateChecksEnabled ? .on : .off
+        updateLastCheckedLabel.stringValue = lastCheckedText
+        checkForUpdatesButton.isEnabled = viewModel.hasUpdateService && !viewModel.isCheckingForUpdates && !hasAttachedSheet
+        checkForUpdatesButton.title = viewModel.isCheckingForUpdates
+            ? String(localized: "Checking…")
+            : String(localized: "Check for Updates")
 
         if isTransferInProgress {
             transferSpinner.startAnimation(nil)
@@ -526,6 +582,39 @@ final class GeneralSettingsViewController: NSViewController {
     @objc private func openDeveloperURL() {
         if let developerURL {
             NSWorkspace.shared.open(developerURL)
+        }
+    }
+
+    // MARK: - Updates
+
+    private var lastCheckedText: String {
+        guard let date = viewModel.lastUpdateCheckDate else {
+            return String(localized: "Never")
+        }
+        return updatesDateFormatter.string(from: date)
+    }
+
+    @objc private func automaticUpdatesToggled() {
+        let enabled = automaticUpdatesSwitch.state == .on
+        viewModel.setAutomaticUpdateChecksEnabled(enabled)
+        AppLog.settings.debug("Automatic update checks \(enabled ? "enabled" : "disabled", privacy: .public).")
+    }
+
+    @objc private func checkForUpdatesClicked() {
+        guard !viewModel.isCheckingForUpdates, viewModel.hasUpdateService else { return }
+        render()
+        activeUpdateTask?.cancel()
+        activeUpdateTask = Task { [weak self] in
+            guard let self else { return }
+            let status = await self.viewModel.checkForUpdates()
+            guard !Task.isCancelled else { return }
+            self.render()
+            await UpdateDialog.present(
+                status ?? .sourceUnavailable,
+                installSource: self.viewModel.updateContext?.installSource ?? .manual,
+                relativeTo: self.view.window
+            )
+            self.render()
         }
     }
 

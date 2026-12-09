@@ -2,32 +2,29 @@
 
 ## Next priorities
 
-- [x] Adopt already-mounted shares
-  - [x] Detect active SMB, NFS, FTP, WebDAV, and WebDAVS mounts
-  - [x] Review detected settings before saving
-  - [x] Enter credentials and save one share at a time
-- [x] Improve connection diagnostics
-  - [x] Report DNS, reachability, authentication, and share-path failures
-  - [x] Offer a clear next step for each failure
-  - [x] Add a secret-safe diagnostic report copy action
-- [x] Add per-share reconnect controls
-  - [x] Pause automatic reconnect
-  - [x] Retry immediately
-  - [x] Customize retry behavior
-- [x] Persist diagnostics and connection history
-  - [x] Export event history
-  - [x] Keep support-friendly logs beyond the bounded in-memory history
 - [ ] Support Apple Shortcuts and automation
   - [ ] Add mount and unmount actions
   - [ ] Add test and status actions
   - [ ] Add shell-friendly status output or an XPC command interface
   - [ ] Add URL schemes for Settings and share testing
+- [x] Add in-app update checks
+  - [x] Manual **Check for Updates** from the menu bar and Settings → General → About
+  - [x] Optional automatic check on launch and daily, opening the release page for download
+  - [ ] Render downloaded-zip verification instructions alongside the displayed SHA-256 (display-only for now)
+  - [ ] Surface intermediate releases between the installed version and the newest tag
+- [ ] Add a Configuration Assistant: guided setup that discovers SMB, NFS, and WebDAV servers via Bonjour, lists their shares for selection, and caches results for offline use
 
 ## Network and configuration
 
-- [ ] Discover SMB, NFS, and WebDAV shares through Bonjour or nearby servers
-- [ ] Add a guided share setup flow
-- [ ] Cache discovery results for offline use
+- [ ] Add Wake on LAN support
+  - [ ] Store target MAC address, broadcast mask, and port per share
+  - [ ] Send the magic packet before a mount attempt when the server is unreachable
+  - [ ] Add a configurable wake-and-wait delay before mounting, plus a Test Wake on LAN action
+- [ ] Expand mount conditions beyond Wi-Fi SSID
+  - [ ] Match on IPv4 CIDR allowlists and default gateway (MAC or address), covering VPN interfaces
+  - [ ] Detect VPN connectivity and Ethernet vs. Wi-Fi transitions
+  - [ ] Mount on a specific network appearing (gateway change) rather than any network change
+- [ ] Distinguish untrusted networks, captive portals, VPN transitions, and unavailable routes in diagnostics
 - [ ] Add named location profiles
   - [ ] Combine shares, Wi-Fi filters, mount delays, and notifications
   - [ ] Switch profiles automatically or from the menu bar
@@ -35,29 +32,26 @@
   - [ ] Mount during selected hours
   - [ ] Mount only while charging
   - [ ] Mount only on selected networks or interface up / route reachable
+- [ ] Add a fallback server per share, retried when the primary mount fails
 - [ ] Add a grace period before sleep or manual unmount
-- [ ] Distinguish untrusted networks, captive portals, VPN transitions, and unavailable routes
-- [x] Make retry delays and attempt limits configurable per share
 - [ ] Make wake behavior configurable per share
 
 ## Share management
 
-- [x] Support multiple share/export paths per share
-- [ ] Add customs icons or groups
-- [ ] Add Finder and Shortcuts bookmarks for frequently used folders
+- [ ] Add per-share mount options
+  - [ ] Mount read-only
+  - [ ] Custom mount point (mount at or into a chosen folder)
+  - [ ] Reveal in Finder on successful mount
+- [ ] Support domain and UPN-style usernames (`user@domain`) for SMB
+- [ ] Add custom icons or groups for menu and popover organization
+- [ ] Allow drag-and-drop reordering of shares, persisted across launches
 - [ ] Show volume capacity and free space where supported
 - [ ] Add optional auto-unmount after inactivity or network changes
 - [ ] Track latency, mount age, retry count, and last successful connection
 - [ ] Warn before stale mounts become unusable
-- [ ] Surface server reachability separately from authentication errors
-- [x] Add configuration import and export
-  - [x] Exclude credentials by default
-  - [x] Support explicitly confirmed encrypted credential export
-  - [x] Prompt for credentials or matching Keychain items on import
-  - [x] Add setup validation and migration checklist
 - [ ] Support multiple configuration profiles with user-tied Keychain credentials
 
-## Rsync sync and backups
+## Rsync/Rclone sync and backups
 
 - [ ] Add one-way sync or backup jobs between local folders and mounted shares
   - [ ] Associate jobs with a share and clearly label source and destination
@@ -81,13 +75,13 @@
 - Treat sync before unmount, sleep, or network loss as best-effort; do not promise completion or rollback.
 - Keep credentials out of exported job definitions and logs. Use mounted-share authentication or an appropriate secure credential mechanism.
 
-## Release and distribution
-
-- [x] Publish beta builds to OpenArtifact with a separate Homebrew cask
-- [x] Report GitHub Actions status to Codeberg
-
 ## Later consideration
 
-- [ ] Run approved user-configured scripts after mount, unmount, success, or repeated failure
-- [ ] Require explicit confirmation before adding scripts
-- [ ] Run external actions out of process
+- [ ] Run approved user-configured scripts on mount, unmount, success, or repeated failure (competitors gate this behind paid tiers; ship it free)
+  - [ ] Pass run-time variables (share path, name, mount event) as arguments or environment
+  - [ ] Require explicit confirmation before adding scripts
+  - [ ] Run external actions out of process
+- [ ] Open selected files or apps when a share mounts
+- [ ] Hide the mounted volume from Finder and Desktop
+- [ ] Consider iCloud or file-location-based config sync across Macs
+- [ ] Consider Kerberos and managed-identity authentication options

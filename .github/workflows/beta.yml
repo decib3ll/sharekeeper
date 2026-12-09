@@ -227,6 +227,7 @@ jobs:
             echo "APP_PATH=$APP_PATH"
             echo "BETA_VERSION=$BETA_VERSION"
             echo "ASSET=$ASSET"
+            echo "BUILD_DATE=$BUILD_DATE"
           } >> "$GITHUB_ENV"
           echo "Beta version: ${BETA_VERSION}"
           echo "Beta source: ${INFO_REF}@$(printf '%s' "$INFO_COMMIT" | cut -c1-7)"
@@ -294,6 +295,37 @@ jobs:
             exit 1
           fi
           echo "Published ${url}"
+
+      # The app polls this static manifest for beta updates. It is uploaded next to
+      # the zip and survives the zip-retention cleanup policy because it is not a .zip.
+      - name: Publish beta manifest
+        run: |
+          set -euo pipefail
+
+          manifest_path="${OA_SERVER}/repos/raw/forgejo-public/sharekeeper/beta"
+          zip_url="${manifest_path}/${ASSET}"
+          manifest="$(jq -n \
+            --arg version "${BETA_VERSION}" \
+            --arg commitSHA "${GITHUB_SHA}" \
+            --arg buildDate "${BUILD_DATE}" \
+            --arg url "${zip_url}" \
+            --arg sha256 "${SHA256}" \
+            '{version: $version, commitSHA: $commitSHA, buildDate: $buildDate, url: $url, sha256: $sha256}')"
+
+          printf '%s\n' "${manifest}" > "$RUNNER_TEMP/latest-beta.json"
+          curl -fsS -H "Authorization: Bearer ${OA_TOKEN}" \
+            -T "$RUNNER_TEMP/latest-beta.json" \
+            "${manifest_path}/latest-beta.json"
+
+          # Verify the anonymous, unauthenticated view matches what was built.
+          published_version="$(curl -fsS "${manifest_path}/latest-beta.json" | jq -er .version)"
+          published_sha="$(curl -fsS "${manifest_path}/latest-beta.json" | jq -er .sha256)"
+          rm -f "$RUNNER_TEMP/latest-beta.json"
+          if [ "${published_version}" != "${BETA_VERSION}" ] || [ "${published_sha}" != "${SHA256}" ]; then
+            echo "::error::Published beta manifest does not match this build."
+            exit 1
+          fi
+          echo "Published beta manifest for ${BETA_VERSION}"
 
       - name: Update Homebrew beta cask
         if: env.HOMEBREW_TAP_TOKEN != ''

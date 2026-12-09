@@ -6,12 +6,15 @@
 
 <p align="center">
   <strong>Keep network shares mounted. Automatically.</strong><br>
-  A lightweight macOS menu bar utility built with AppKit and Apple's native <code>NetFS</code> stack.
+  A lightweight macOS menu bar utility that reconnects your NAS and server shares after sleep,<br>
+  Wi-Fi changes, and unexpected unmounts — built with AppKit and Apple's native <code>NetFS</code> stack.<br>
+  Free and open source: no trials, no helper daemons, no paid feature tiers.
 </p>
 
 <p align="center">
   <a href="#requirements"><img src="https://img.shields.io/badge/macOS-27%2B-black?logo=apple&logoColor=white" alt="macOS 27 or later"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/Swift-5-F05138?logo=swift&logoColor=white" alt="Swift 5"></a>
+  <a href="#memory-efficiency"><img src="https://img.shields.io/badge/RAM-~20MB%20idle%20%C2%B7%20%3C60MB%20GUI-2ea44f" alt="About 20 MB idle, under 60 MB with UI open"></a>
   <a href="#features"><img src="https://img.shields.io/badge/UI-AppKit-6E56CF" alt="AppKit"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-2F81F7" alt="GPL-3.0-or-later"></a>
 </p>
@@ -22,8 +25,6 @@
 </p>
 
 ---
-
-> ShareKeeper watches your shares in the background and reconnects them after sleep, Wi-Fi changes, server hiccups, or unexpected unmounts.
 
 ## Features
 
@@ -37,10 +38,19 @@
 | **Startup** | Launch at Login through `SMAppService`, with no helper daemon |
 | **Portability** | Versioned JSON configuration import/export, with credentials excluded by default and optional passphrase-encrypted credentials |
 | **Logs & History** | Searchable, filterable 50-entry event browser backed by persistent `0600` JSONL history, versioned JSON export, and a mirrored `os.Logger` stream in Unified Logging |
+| **Updates** | Opt-in in-app update checks against Codeberg (GitHub mirror fallback), with install-aware actions: copy the exact `brew upgrade --cask` command for Homebrew installs or download the zip for manual installs |
 
 > **Note:** macOS mounts FTP volumes as read-only. SMB server-only URLs open the macOS share picker. Ports can be set in the Port field or inline in the host (`server:8443`).
 
-## Memory efficiency
+## Why ShareKeeper
+
+Mount managers for macOS tend to be paid apps that split core capabilities — custom mount points, mount-event scripts, robust automation — across in-app purchases, or free tools that stop at "mount and hope." ShareKeeper keeps your NAS, server, and shared-folder mounts alive in the background and adds what those apps don't: connection diagnostics that name the exact failing stage and what to do next, per-share retry policies with pause and retry-now, and encrypted configuration migration between Macs.
+
+Everything is free under GPL-3.0. No trials, no upgrade prompts, no telemetry. It runs as a single menu bar app — hardened runtime, no privileged helper daemon, unlike commercial options that require one just to mount into `/Volumes`.
+
+### Memory efficiency
+
+ShareKeeper uses roughly **20 MB of RAM at idle** and stays **under 60 MB with the menu bar popover or Settings windows open**. It reaches that with a small set of deliberate engineering choices:
 
 | Technique | How it helps |
 | :--- | :--- |
@@ -73,12 +83,7 @@ The cask installs `ShareKeeper.app` into `/Applications` and clears the quaranti
 brew install --cask decib3ll/tap/sharekeeper@beta
 ```
 
-The beta cask tracks the latest build from `main`, published to
-`https://artifacts.quantumdev.org/repos/raw/forgejo-public/sharekeeper/beta/`.
-Install either the stable cask or the beta cask, not both. Beta builds are gated
-on `ShareKeeperTests` and identify themselves in **Settings → General → About**
-with the **Beta** channel, source branch, short commit hash, and build date.
-Stable tagged builds identify themselves with **Stable** and their release tag.
+The beta cask tracks the latest build from `main`. Install either the stable cask or the beta cask, not both. Beta builds identify themselves in **Settings → General → About** with the Beta channel, source branch, short commit hash, and build date; tagged stable builds show their release tag.
 
 ### Manual
 
@@ -111,45 +116,40 @@ ditto -c -k --sequesterRsrc --keepParent build/Release/ShareKeeper.app dist/Shar
 open build/Release/ShareKeeper.app
 ```
 
-ShareKeeper is a menu bar app with no Dock icon (`LSUIElement`). It is hardened at runtime and not sandboxed so it can manage network volumes.
-
 ## Usage
 
 1. Click the ShareKeeper icon in the menu bar and open **Settings** (`⌘,`).
-2. On the **Shares** tab, click **+** and choose a protocol.
-3. Enter the host, optional port, and share/export path.
-4. Add credentials or enable **Guest / Anonymous**.
-5. Optionally set a Wi-Fi SSID filter and customize retry behavior, then use **Test Connection** and save.
+2. On the **Shares** tab, click **+**, choose a protocol, and enter the host, optional port, and share/export path.
+3. Add credentials or enable **Guest / Anonymous**, optionally set a Wi-Fi SSID filter and retry behavior, then use **Test Connection** and save.
 
-The menu bar popover shows each share's status and provides **Mount All**, **Settings**, and **Quit**, plus per-share mount/unmount and open-in-Finder actions. Each share also has controls to pause or resume automatic reconnect, retry immediately, and open its retry settings. When a share is disconnected or failing, hovering over a share row in the popover or sidebar shows its diagnostic summary and recommended next step, and the share editor displays a **Connection Diagnostics** section with the stage, timestamps, retry action, and **Copy Diagnostic Report**. Right-clicking a share in the popover or in **Settings → Shares** exposes the same quick actions.
+After that, ShareKeeper works on its own:
 
-
-**Settings → Logs** provides a native event browser with a live health summary, text search, and level, category, and share filters. It shows the 50 most recent events (hydrated from disk across restarts) in a multi-column table alongside **Copy Diagnostic Report**, **Export Event History…** (which writes the full retained history as a versioned JSON document), **Copy Logs** (copies the currently visible rows), and **Clear** (which clears both visible and persisted history after confirmation without modifying shares, preferences, or credentials). The same events are mirrored to the macOS Unified Logging System under the `org.codeberg.bell.sharekeeper` subsystem; **Open Console** and **Copy Command** make it easy to inspect the live stream with `log stream`.
-
-**Settings → General → Configuration** exports and imports share definitions and preferences as versioned JSON. Saved passwords are excluded by default. Encrypted credential export requires an explicit warning confirmation and a passphrase; imports validate the file first, show a migration checklist with per-share conflict and credential status, and can reuse matching Keychain items or prompt for passwords before anything is saved.
-
-**Settings → General → About** shows the application version and build, release channel, and build provenance. Beta builds show a link to the source commit; tagged stable builds show the release tag and link to the corresponding Codeberg release.
+- The **menu bar popover** shows each share's status with **Mount All**, per-share mount/unmount, open-in-Finder, pause/resume, and **Retry Immediately** controls. Right-click a share for quick actions.
+- When a share fails, hover its row (or check the **Connection Diagnostics** section in the share editor) for the failing stage and a recommended next step, with a secret-safe **Copy Diagnostic Report** action.
+- **Settings → Logs** is a searchable event browser with filters, full-history JSON export, and a mirror in Unified Logging under `org.codeberg.bell.sharekeeper`.
+- **Settings → General → Configuration** exports and imports shares and preferences as versioned JSON. Passwords are excluded by default and can be included in an explicitly confirmed, passphrase-encrypted export.
+- **Settings → General → About** has a **Check for Updates** button, a "Last checked" line, and the **Automatically check for updates** toggle (off by default). With automatic checks on, ShareKeeper looks for a newer release once a day and shows a passive "Update available" badge in the menu bar popover; clicking it opens the same dialog the Settings button shows. Automatic checks never open windows or dialogs on their own.
 
 | Event | Behavior |
 | :--- | :--- |
 | Watchdog | Checks shares every 15, 30, or 60 seconds (default 30). |
 | Network change | Reconciles about one second later. |
 | Wake from sleep | Waits three seconds for network interfaces, then reconciles. |
-| Mount failure | Classifies DNS, reachability, auth, share-path, protocol, and conflict failures; uses the share's retry policy: progressive by default (5s, 15s, 30s, then 60s), exponential, or fixed interval, with an optional retry limit. Notifies after three consecutive failures. |
-| Paused share | Skips automatic reconnects until resumed. Manual mount, **Mount All**, and **Retry Immediately** still work. |
-| Retry limit reached | Stops automatic attempts for that share until **Retry Immediately**, a manual mount, a wake or network change, or a settings change resets the backoff. |
+| Mount failure | Classifies DNS, reachability, auth, share-path, protocol, and conflict failures; follows the share's retry policy (progressive, exponential, or fixed) with an optional retry limit. Notifies after three consecutive failures. |
+| Paused share | Skips automatic reconnects until resumed; manual mount, **Mount All**, and **Retry Immediately** still work. |
 | Manual unmount | Stays unmounted until mounted again or **Mount All** is used. |
-| Duplicate destination | Rejected by `protocol + host + port + path`. |
 
 ## Privacy
 
+- ShareKeeper is a menu bar-only app with no Dock icon (`LSUIElement`). It uses the hardened runtime and is intentionally not sandboxed, because managing network volumes requires it; it only connects to servers you configure.
 - Passwords live in the macOS Login Keychain, never in app files.
 - Configuration export excludes credentials by default. Optional encrypted exports use PBKDF2-HMAC-SHA256 and AES-256-GCM, require explicit confirmation, and never store the passphrase.
 - Share definitions and preferences are stored in `~/Library/Application Support/ShareKeeper/` as atomically written, `0600` JSON files. Corrupt files are quarantined rather than overwritten.
 - Event history persists locally under `~/Library/Application Support/ShareKeeper/History/` in size- and age-bounded `0600` JSON Lines files, skipping corrupt lines safely without overwriting valid events.
 - Copying a diagnostic report or exporting event history is always user-initiated and automatically redacts passwords, passphrases, Keychain values, encrypted credential blobs, tokens, and URL userinfo (`user:password@host`). Reports and exports may still include configured server hosts, share paths, and usernames for support.
 - Unified Logging uses the `org.codeberg.bell.sharekeeper` subsystem. Event messages and share names are logged as private data; only stable metadata such as level, protocol, category, diagnostic stage, and status code is public. No passwords, passphrases, or Keychain values are written to `os.Logger`.
-- No telemetry, analytics, or cloud uploads. ShareKeeper only connects to servers you configure.
+- No telemetry, analytics, or cloud uploads.
+- Update checks are opt-in (**Automatically check for updates** is off by default) and are the app's only self-initiated outbound network requests. They are anonymous HTTPS GETs to the hardcoded Codeberg releases API (GitHub mirror as fallback), or to the static beta manifest for beta builds. Version numbers and release pages only: no identifiers, credentials, share names, hosts, or network configuration are sent. Manual checks use the same anonymous requests.
 - Location access is used only to read the current Wi-Fi SSID for network filters.
 
 ## Troubleshooting
@@ -157,22 +157,31 @@ The menu bar popover shows each share's status and provides **Mount All**, **Set
 <details>
 <summary><strong>A share won't mount</strong></summary>
 
-- Check the **Connection Diagnostics** card in the share editor (or hover the share row) for the failure stage and recommended next step.
+- Check the **Connection Diagnostics** section in the share editor (or hover the share row in the popover) for the failing stage and recommended next step.
 - Use **Test Connection** in the share editor to test DNS resolution, network reachability, and credentials directly.
 - Confirm the host, port, and share/export path.
-- Use **Copy Diagnostic Report** in the share editor or **Logs** tab, or **Export Event History…** in **Settings → Logs** to inspect retained mount events.
-- For live Unified Logging diagnostics, open Console.app or run:
+- For live diagnostics, open Console.app or run:
   `log stream --style compact --level debug --predicate 'subsystem == "org.codeberg.bell.sharekeeper"'`
-  Event messages and share names are private by default; enable private data in Console or the `log` command only when needed.
+  Event messages and share names are private by default; enable private data only when needed.
 
 </details>
 
 <details>
 <summary><strong>Authentication keeps failing</strong></summary>
 
-- Re-enter the password and save the share.
+- Re-enter the password and save the share; use **Test Connection** to confirm credentials.
 - Allow Keychain access if macOS prompts.
 - Check the server's SMB protocol version and account restrictions.
+- If the account is domain-based, try the `user@domain` form in the username field.
+
+</details>
+
+<details>
+<summary><strong>A share stopped reconnecting</strong></summary>
+
+- The share may be **paused** — resume it from the popover or use **Retry Immediately**.
+- A retry limit may have been reached; **Retry Immediately**, a manual mount, or a wake/network change resets it.
+- A Wi-Fi SSID filter may be excluding the current network; hover the share row to confirm the failing stage.
 
 </details>
 
@@ -180,7 +189,7 @@ The menu bar popover shows each share's status and provides **Mount All**, **Set
 <summary><strong>A mounted volume appears frozen</strong></summary>
 
 - ShareKeeper health-checks mounts and force-unmounts/remounts stale volumes.
-- A down server stays unreachable and retries with backoff.
+- A down server stays unreachable and retries with backoff rather than freezing Finder.
 
 </details>
 

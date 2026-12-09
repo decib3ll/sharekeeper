@@ -21,9 +21,18 @@ final class AppViewModel {
 
     @ObservationIgnored private let engine: MountEngine
     @ObservationIgnored private let volumeMonitor: (any VolumeObserving)?
+    @ObservationIgnored private let updateService: UpdateService?
+    @ObservationIgnored private let updateSettings: UpdateSettingsStore
     @ObservationIgnored private var observationTask: Task<Void, Never>?
     @ObservationIgnored private var engineStartTask: Task<Void, Never>?
     @ObservationIgnored private var volumeTask: Task<Void, Never>?
+    @ObservationIgnored private var updateTask: Task<Void, Never>?
+
+    /// Newest release found by the most recent *automatic* check; drives the popover badge.
+    private(set) var availableUpdate: ReleaseInfo?
+    private(set) var lastUpdateCheckDate: Date?
+    private(set) var isCheckingForUpdates = false
+    private(set) var automaticUpdateChecksEnabled = false
 
     var shares: [ShareConfig] { snapshot.shares }
     var statuses: [UUID: MountStatus] { snapshot.statuses }
@@ -37,9 +46,18 @@ final class AppViewModel {
     var networkSummary: String { snapshot.networkSummary }
     var isCheckingAll: Bool { snapshot.isCheckingAll }
 
-    init(engine: MountEngine, volumeMonitor: (any VolumeObserving)? = nil) {
+    init(
+        engine: MountEngine,
+        volumeMonitor: (any VolumeObserving)? = nil,
+        updateService: UpdateService? = nil,
+        updateSettings: UpdateSettingsStore = UpdateSettingsStore()
+    ) {
         self.engine = engine
         self.volumeMonitor = volumeMonitor
+        self.updateService = updateService
+        self.updateSettings = updateSettings
+        self.automaticUpdateChecksEnabled = updateSettings.automaticChecksEnabled
+        self.lastUpdateCheckDate = updateSettings.lastCheckDate
     }
 
     func status(for share: ShareConfig) -> MountStatus {
@@ -74,6 +92,7 @@ final class AppViewModel {
     func start() {
         startObserving()
         startObservingVolumes()
+        startUpdateTask()
         guard engineStartTask == nil else { return }
         engineStartTask = Task { [engine] in
             await engine.start()
@@ -85,6 +104,8 @@ final class AppViewModel {
         observationTask = nil
         volumeTask?.cancel()
         volumeTask = nil
+        updateTask?.cancel()
+        updateTask = nil
         engineStartTask?.cancel()
         engineStartTask = nil
         await engine.stop()
@@ -228,6 +249,76 @@ final class AppViewModel {
     }
 
     var currentSnapshot: MountEngineSnapshot { snapshot }
+
+    // MARK: - Updates
+
+    /// The check uses the same hardcoded anonymous GETs automatically; only the toggle gates them.
+    var updateContext: (channel: AppBuildMetadata.Channel, installSource: InstallSource)? {
+        updateService?.context
+    }
+
+    var hasUpdateService: Bool { updateService != nil }
+
+    @discardableResult
+    func setAutomaticUpdateChecksEnabled(_ enabled: Bool) -> Bool {
+        updateSettings.automaticChecksEnabled = enabled
+        automaticUpdateChecksEnabled = enabled
+        return enabled
+    }
+
+    /// Explicit, user-initiated check. Never shows modals on its own; the caller renders feedback.
+    @discardableResult
+    func checkForUpdates() async -> UpdateStatus? {
+        guard let updateService, !isCheckingForUpdates else { return nil }
+        isCheckingForUpdates = true
+        defer { isCheckingForUpdates = false }
+        let status = await updateService.check(explicit: true)
+        lastUpdateCheckDate = updateSettings.lastCheckDate
+        return status
+    }
+
+    /// One long-lived cancellable task (no per-feature timers): initial delay after launch,
+    /// then a slow heartbeat whose 24h gate lives in persisted state. Sleep/wake simply resumes
+    /// the loop; the persisted last-check date prevents a wake-triggered double fetch, and
+    /// `start()`/`stop()` keep exactly one task alive.
+    private func startUpdateTask() {
+        guard updateTask == nil, updateService != nil else { return }
+        updateTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(UpdateService.launchDelaySeconds))
+            while !Task.isCancelled {
+                await self?.runAutomaticUpdateCheckIfNeeded()
+                try? await Task.sleep(for: .seconds(UpdateService.heartbeatSeconds))
+            }
+        }
+    }
+
+    private func runAutomaticUpdateCheckIfNeeded() async {
+        guard updateSettings.automaticChecksEnabled, let updateService else { return }
+        guard UpdateService.automaticCheckIsDue(
+            now: Date(),
+            lastCheckDate: updateSettings.lastCheckDate
+        ) else {
+            return
+        }
+        let status = await updateService.check(explicit: false)
+        lastUpdateCheckDate = updateSettings.lastCheckDate
+        applyAutomaticCheckResult(status)
+    }
+
+    /// Folds an automatic-check outcome into the passive badge state. Explicit checks never
+    /// touch the badge; their result is shown to the user directly.
+    func applyAutomaticCheckResult(_ status: UpdateStatus) {
+        switch status {
+        case .available(let release):
+            availableUpdate = release
+        case .upToDate, .upToDateButCaskMayLag:
+            availableUpdate = nil
+        case .networkError, .sourceUnavailable:
+            // A failed check does not prove the badge's release is gone; keep it until a
+            // successful check clears it.
+            break
+        }
+    }
 
     func diagnosticReport(forShareID shareID: UUID? = nil) -> String {
         DiagnosticReportBuilder.buildReport(
